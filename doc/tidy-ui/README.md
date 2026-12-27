@@ -6,9 +6,10 @@ A cleaner look for Magic Lantern on the 5D Mark III: the settings menu, the info
 bars, and everything that is drawn over the live image. The features and the button
 controls are the same as in the original.
 
-> **Not tested on a real camera yet.** It compiles for firmware 1.1.3 and 1.2.3, and the
-> screens were checked on a computer only. There is no download here. If you build it and
-> try it, you do so at your own risk.
+> **First camera test done (December 2026).** On a real 5D Mark III with firmware 1.2.3 it
+> starts from an SD card and the new screens show correctly. Recording and long use are not
+> tested yet, and for firmware 1.1.3 it was only compiled. There is no download here. If you
+> build it and try it, you do so at your own risk.
 
 The pictures below are not photos of a camera. They were made on a computer with the real
 drawing code; the landscape and all the values are examples.
@@ -80,9 +81,9 @@ The code was written with the help of AI (Claude).
 캐논 5D Mark III용 매직랜턴의 화면을 깔끔하게 정돈한 버전이에요. 설정 메뉴, 촬영 정보 줄,
 촬영 화면 위에 그려지는 표시를 바꿨고, 기능과 버튼 조작은 원본과 같아요.
 
-> **아직 실제 카메라에서 시험하지 않았어요.** 펌웨어 1.1.3과 1.2.3용으로 빌드되는 것과,
-> 컴퓨터에서 그린 화면만 확인했어요. 설치 파일은 제공하지 않아요. 직접 빌드해서 쓸 때
-> 생기는 문제는 본인 책임이에요.
+> **실제 카메라에서 처음으로 확인했어요(2026년 12월).** 펌웨어 1.2.3인 5D Mark III에서 SD카드로
+> 켜지고, 새 화면이 잘 나와요. 녹화와 오래 쓰는 시험은 아직 하지 않았고, 펌웨어 1.1.3은 빌드만
+> 확인했어요. 설치 파일은 제공하지 않아요. 직접 빌드해서 쓸 때 생기는 문제는 본인 책임이에요.
 
 위의 그림은 카메라를 찍은 사진이 아니라, 실제 화면 그리기 코드를 컴퓨터에서 실행해 만든
 것이에요. 풍경과 숫자는 예시예요.
