@@ -17,6 +17,7 @@
 #include "fps.h"
 #include "beep.h"
 #include "lvinfo.h"
+#include "cropmarks.h"
 #include "powersave.h"
 #include "patch.h"
 
@@ -559,7 +560,19 @@ void rec_notify_continuous(int called_from_menu)
                 );       
     }
     
-    if (prev != RECORDING_STATE) redraw();
+    if (prev != RECORDING_STATE)
+    {
+        #ifdef FEATURE_TIDY_LVINFO
+        if (lvinfo_canon_dot_on_hold())
+        {
+            /* just started or stopped: refresh our own things only, without Canon's dot */
+            crop_set_dirty(10);
+            lens_display_set_dirty();
+        }
+        else
+        #endif
+        redraw();
+    }
     prev = RECORDING_STATE;
 }
 

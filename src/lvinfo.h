@@ -112,6 +112,14 @@ void lvinfo_display(int top, int bottom);
 /* are the info bars using the tidy style? (custom items may want to adjust their look) */
 #ifdef FEATURE_TIDY_LVINFO
 extern int lvinfo_tidy_style();
+
+/* H.264: show our red dot instead of Canon's; starting: 0 = already recording, 1 = preparing (first call), 2 = preparing (next calls) */
+extern void lvinfo_replace_canon_dot(int starting);
+
+/* H.264: don't let Canon draw or erase its dot when recording starts or stops */
+extern void lvinfo_canon_dot_key(int key);
+extern int lvinfo_canon_dot_on_hold();
+extern int lvinfo_canon_dot_skip_redraw();
 #else
 #define lvinfo_tidy_style() 0
 #endif

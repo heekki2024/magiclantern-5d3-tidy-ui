@@ -3,6 +3,9 @@
 #include <menu.h>
 #include <bmp.h>
 #include <lvinfo.h>
+#include <gui-common.h>
+#include <gui.h>
+#include <zebra.h>
 
 #define MAX_ITEMS 64
 #define MIN_SPACING 24
@@ -988,6 +991,79 @@ int tidy_draw_item(struct lvinfo_item * item, int prev_right, int bar_y, int bar
     return left + item->width;
 }
 
+/* H.264: Canon draws its own red dot in the top right corner, partly under our top bar; we already have one near the recording time.
+ * Look for it next to our bar (or from some other line), and erase only what was drawn by Canon:
+ * unlike zebras, focus peaking and cropmarks, these pixels are not in the BMP mirror. */
+#define TIDY_CANON_DOT_WIDTH 88         /* search area, from the right edge */
+#define TIDY_CANON_DOT_HEIGHT 48
+
+/* returns 1 if there was something to erase */
+static int tidy_erase_canon_dot(int y, int dir, int max_distance)
+{
+    uint8_t * bvram = bmp_vram();
+    uint8_t * mirror = get_bvram_mirror();
+    if (!bvram || !mirror) return 0;
+
+    int x0 = (os.x_max - TIDY_CANON_DOT_WIDTH) & ~3;
+    int found = 0;
+    int empty = 0;
+
+    for (int i = 0; i < max_distance + TIDY_CANON_DOT_HEIGHT && y >= os.y0; i++, y += dir)
+    {
+        if (!found && i >= max_distance) break;
+
+        uint8_t * b = bvram + BM(x0, y);
+        uint8_t * m = mirror + BM(x0, y);
+
+        /* background: black border or transparent */
+        uint32_t bg = (b[0] == (m[0] & 0x7F)) ? 0 : b[0];
+        uint32_t bg4 = bg * 0x01010101;
+        int found_here = 0;
+
+        for (int x = 0; x < TIDY_CANON_DOT_WIDTH; x += 4)
+        {
+            /* usually there's nothing to do */
+            if (*(uint32_t *)(b + x) == bg4) continue;
+
+            for (int k = x; k < x + 4; k++)
+            {
+                if (b[k] && b[k] != bg && b[k] != (m[k] & 0x7F))
+                {
+                    b[k] = bg;
+                    found_here = 1;
+                }
+            }
+        }
+
+        /* end of the dot? don't touch anything else (its black outline may be invisible on black background) */
+        empty = found_here ? 0 : empty + 1;
+        if (found && empty > 3) break;
+        found |= found_here;
+    }
+    return found;
+}
+
+/* only outside our bar; returns 1 if Canon's dot was there */
+static int tidy_hide_canon_dot(int bar_y, int bar_height)
+{
+    if (!RECORDING_H264 || !is_movie_mode() || gui_menu_shown()) return 0;
+
+    #ifdef FEATURE_REC_NOTIFY
+    extern int rec_notify;
+    if (rec_notify == 2) return 0;          /* "REC" is displayed over Canon's dot */
+    #endif
+
+    if (bar_y < os.y0 + os.y_ex / 2)
+    {
+        int below = tidy_erase_canon_dot(bar_y + bar_height, 1, 8);
+        int above = tidy_erase_canon_dot(bar_y - 1, -1, TIDY_CANON_DOT_HEIGHT);
+        return below || above;
+    }
+
+    /* our top bar is at the bottom of the screen */
+    return tidy_erase_canon_dot(os.y0, 1, TIDY_CANON_DOT_HEIGHT);
+}
+
 static REQUIRES(lvinfo_sem)
 void tidy_display_bar(int bottom, int bar_y, int bar_height)
 {
@@ -1021,6 +1097,180 @@ void tidy_display_bar(int bottom, int bar_y, int bar_height)
         }
     }
     bmp_fill(bg, x, bar_y, TOTAL_WIDTH - x, bar_height);
+
+    if (!bottom)
+    {
+        tidy_hide_canon_dot(bar_y, bar_height);
+    }
+}
+
+/* the right side of the top bar, without updating the items */
+static REQUIRES(lvinfo_sem)
+void tidy_repair_right_side(int bar_y, int bar_height)
+{
+    int bg = TOPBAR_BGCOLOR;
+    if (bg == 0) bg = COLOR_BG_DARK;
+
+    int x0 = os.x_max - TIDY_CANON_DOT_WIDTH;
+    int x = x0;
+    for (int pass = 0; pass < 2; pass++)
+    {
+        for (int i = tidy_top_count - 1; i >= 0; i--)
+        {
+            struct lvinfo_item * item = tidy_items[i];
+            if (tidy_item_slots[i]->place != TIDY_SMALL_RIGHT || !is_active(item) || item->custom_drawing) continue;
+            if (item->x + item->width/2 <= x0) continue;
+
+            if (pass == 0) x = MIN(x, item->x - item->width/2);
+            else           x = tidy_draw_item(item, x, bar_y, bar_height, bg);
+        }
+    }
+    bmp_fill(bg, x, bar_y, TOTAL_WIDTH - x, bar_height);
+}
+
+/* H.264: show our red dot instead of Canon's, as soon as possible.
+ * starting: the camera is preparing to record. The overlays are turned off (see get_global_draw), so only do the minimum here:
+ * don't call the update functions of other items. (1 = first call, 2 = next calls) */
+EXCLUDES(lvinfo_sem)
+void lvinfo_replace_canon_dot(int starting)
+{
+    take_semaphore(lvinfo_sem, 0);
+
+    int bar_y = get_ml_topbar_pos();
+    int bar_height = 32;
+    int ok = lvinfo_tidy_style() && is_movie_mode() && tidy_count == _info_items_count + 2;
+    int found = ok && tidy_hide_canon_dot(bar_y, bar_height);
+
+    if (ok && starting)
+    {
+        if (found) tidy_repair_right_side(bar_y, bar_height);
+
+        if (starting == 1 && is_active(&tidy_status) && !gui_menu_shown())
+        {
+            /* red dot + REC */
+            struct lvinfo_item * status = &tidy_status;
+            lvinfo_update_items(&status, 1, 0);
+            tidy_draw_item(status, status->x - status->width/2, bar_y, bar_height, status->color_bg);
+        }
+    }
+
+    give_semaphore(lvinfo_sem);
+
+    if (found && !starting)
+    {
+        /* Canon's dot was also over our bar */
+        lvinfo_display(1, 0);
+    }
+}
+
+/* H.264: when recording is started or stopped from the button, don't even let Canon show its dot for a moment
+ * (when stopping, Canon paints a black box over its dot, so also over our clock).
+ * Same trick as "small hacks" from raw video: Canon can't draw on the screen (front buffer disabled).
+ * Keep it short, because Canon's messages are not displayed either.
+ * If anything unexpected happens, let Canon redraw its screen. */
+#define CANON_HOLD_STEP 50              /* ms */
+#define CANON_HOLD_AFTER 1000           /* after recording has started or stopped */
+#define CANON_HOLD_NO_START 1000        /* recording didn't start? */
+#define CANON_HOLD_MAX 3000             /* since last key press */
+
+static volatile int canon_hold = 0;             /* Canon can't draw right now */
+static volatile int canon_hold_timer = 0;       /* timer running */
+static volatile int canon_hold_redraw = 0;      /* somebody asked for a redraw in the meantime */
+static volatile int canon_hold_stopping = 0;    /* 0 = starting, 1 = stopping */
+static volatile int canon_hold_elapsed = 0;
+static volatile int canon_hold_done = 0;        /* time since recording has started or stopped */
+
+/* also called from timer interrupt */
+static void canon_hold_release(int also_redraw)
+{
+    canon_hold = 0;
+
+    /* our menu was opened in the meantime? it will do the same when closing */
+    if (gui_menu_shown()) return;
+
+    WINSYS_BMP_DIRTY_BIT_NEG = 0;
+    lens_display_set_dirty();
+    if (also_redraw) redraw();
+}
+
+static void canon_hold_step()
+{
+    canon_hold_timer = 0;
+    if (!canon_hold) return;
+
+    canon_hold_elapsed += CANON_HOLD_STEP;
+
+    if (canon_hold_stopping ? !RECORDING_H264 : RECORDING_H264_STARTED)
+    {
+        canon_hold_done += CANON_HOLD_STEP;
+        if (canon_hold_done >= CANON_HOLD_AFTER)
+        {
+            /* all fine */
+            canon_hold_release(canon_hold_redraw);
+            return;
+        }
+    }
+
+    int changed = canon_hold_done && (canon_hold_stopping ? RECORDING_H264 : !RECORDING_H264);
+    int not_started = !canon_hold_stopping && !RECORDING_H264 && canon_hold_elapsed >= CANON_HOLD_NO_START;
+
+    if (changed || not_started || gui_state != GUISTATE_IDLE || canon_hold_elapsed >= CANON_HOLD_MAX)
+    {
+        canon_hold_release(!RECORDING_H264_STARTING);
+        return;
+    }
+
+    canon_hold_timer = 1;
+    delayed_call(CANON_HOLD_STEP, canon_hold_step, 0);
+}
+
+/* called from GUI task, before Canon code gets the button */
+void lvinfo_canon_dot_key(int key)
+{
+    if (canon_hold && (key == BGMT_INFO || key == BGMT_MENU || key == BGMT_PLAY))
+    {
+        canon_hold_release(1);
+        return;
+    }
+
+    if (key != BGMT_LV) return;
+
+    if (canon_hold)
+    {
+        /* pressed again: start counting from here */
+        canon_hold_stopping = RECORDING_H264;
+        canon_hold_elapsed = canon_hold_done = 0;
+        return;
+    }
+
+    if (canon_hold_timer) return;
+    if (!lv || !is_movie_mode() || RECORDING_CUSTOM || gui_menu_shown() || EXT_MONITOR_CONNECTED) return;
+    if (!lvinfo_tidy_style() || !get_global_draw() || canon_gui_front_buffer_disabled()) return;
+
+    #ifdef FEATURE_REC_NOTIFY
+    extern int rec_notify;
+    if (rec_notify == 1 || rec_notify == 2) return;     /* these are displayed on the screen and need a full redraw */
+    #endif
+
+    canon_hold_stopping = RECORDING_H264;
+    canon_hold_elapsed = canon_hold_done = canon_hold_redraw = 0;
+    canon_hold = 1;
+    canon_gui_disable_front_buffer();
+    canon_hold_timer = 1;
+    delayed_call(CANON_HOLD_STEP, canon_hold_step, 0);
+}
+
+int lvinfo_canon_dot_on_hold()
+{
+    return canon_hold;
+}
+
+/* called when redrawing the screen; returns 1 if Canon's part has to wait */
+int lvinfo_canon_dot_skip_redraw()
+{
+    if (!canon_hold) return 0;
+    canon_hold_redraw = 1;
+    return 1;
 }
 
 #endif /* FEATURE_TIDY_LVINFO */

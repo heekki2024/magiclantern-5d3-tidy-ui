@@ -4137,6 +4137,13 @@ BMP_LOCK (
         struct gui_task * current = gui_task_list.current;
         struct dialog * dialog = current->priv;
 
+        #ifdef FEATURE_TIDY_LVINFO
+        if (lvinfo_canon_dot_skip_redraw())
+        {
+            /* recording is just starting or stopping; Canon's screen will be redrawn a bit later */
+        }
+        else
+        #endif
         if (dialog && streq(dialog->type, "DIALOG")) // if dialog seems valid
         {
             // to redraw, we need access to front buffer
@@ -4273,7 +4280,23 @@ livev_hipriority_task( void* unused )
         if (!zebra_should_run())
         {
             while (clearscreen == 1 && (get_halfshutter_pressed() || dofpreview)) msleep(100);
+            #ifdef FEATURE_TIDY_LVINFO
+            int first = 1;
+            while (RECORDING_H264_STARTING)
+            {
+                /* same conditions as in get_global_draw */
+                if (lv && global_draw && lv_disp_mode == 0 && !idle_globaldraw_disable && bmp_is_on() &&
+                    !(hdmi_code >= 5 && video_mode_resolution > 0) && liveview_display_idle())
+                {
+                    BMP_LOCK( lvinfo_replace_canon_dot(first ? 1 : 2); )
+                    first = 0;
+                }
+                lens_display_set_dirty();
+                msleep(20);
+            }
+            #else
             while (RECORDING_H264_STARTING) msleep(100);
+            #endif
             if (!zebra_should_run())
             {
                 digic_zebra_cleanup();
@@ -4438,6 +4461,14 @@ livev_hipriority_task( void* unused )
                 BMP_LOCK( if (lv) update_lens_display(0,1); );
                 if (lens_display_dirty) lens_display_dirty--;
             }
+
+            #ifdef FEATURE_TIDY_LVINFO
+            /* Canon may redraw its dot at any time (usually there's nothing to do: this only reads a few pixels) */
+            if (RECORDING_H264_STARTED && get_global_draw())
+            {
+                BMP_LOCK( if (lv) lvinfo_replace_canon_dot(0); )
+            }
+            #endif
         }
     }
 }

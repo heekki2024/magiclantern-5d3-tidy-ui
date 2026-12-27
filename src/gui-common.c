@@ -621,6 +621,11 @@ int handle_common_events_by_feature(struct event * event)
     /* (some cameras may block it in certain modes) */
     if (handle_lv_afframe_workaround(event) == 0) return 0;
 
+    #ifdef FEATURE_TIDY_LVINFO
+    /* nobody blocked this key, so Canon code will get it */
+    lvinfo_canon_dot_key(event->param);
+    #endif
+
     return 1;
 }
 
