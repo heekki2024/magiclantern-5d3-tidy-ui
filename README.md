@@ -1,6 +1,11 @@
 Magic Lantern
 =============
 
+> **This branch: Tidy UI for the 5D Mark III** (personal project, not tested on a real camera yet)  
+> [See all the screens and details / 화면과 설명 보기](doc/tidy-ui/README.md)
+>
+> ![Tidy UI menu](doc/tidy-ui/menu-after.png)
+
 Magic Lantern (ML) is a software enhancement that offers increased
 functionality to the excellent Canon DSLR cameras.
   
