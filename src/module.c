@@ -1824,6 +1824,11 @@ static MENU_UPDATE_FUNC(module_menu_info_update)
     if (!x || !y)
         return;
 
+    #ifdef FEATURE_TIDY_MENU
+    /* the headings are printed 32 pixels to the left; don't let them go out of the screen */
+    x = MAX(x, 52);
+    #endif
+
     info->custom_drawing = CUSTOM_DRAW_THIS_MENU;
 
     if (module_info_type == 0 && strlen(module_list[mod_number].long_filename))

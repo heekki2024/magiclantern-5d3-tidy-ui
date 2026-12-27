@@ -26,4 +26,12 @@
 
 #define FEATURE_UNMOUNT_SD_CARD
 
+#define FEATURE_TIDY_MENU // restyled settings menu; comment out to get the original one
+#define FEATURE_TIDY_LVINFO // restyled info bars in movie mode; comment out to get the original ones
+#define FEATURE_TIDY_PHOTO_BARS // same info bars in photo mode (requires FEATURE_TIDY_LVINFO)
+#define FEATURE_TIDY_LV_MENU // restyled transparent menu (over LiveView)
+#define FEATURE_TIDY_FILE_MAN // restyled file list in the File Manager (requires FEATURE_TIDY_MENU)
+#define FEATURE_TIDY_NOTIFY // restyled notifications
+#define FEATURE_TIDY_GRAPHS // restyled histogram, waveform, spotmeter and audio meters
+
 //~ #define FEATURE_JUNKIE_MENU

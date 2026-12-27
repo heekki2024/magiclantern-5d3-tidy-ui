@@ -201,6 +201,71 @@ void draw_meters(void)
 static char left_label[10] = "LEFT ";
 static char right_label[10] = "RIGHT";
 
+#ifdef FEATURE_TIDY_GRAPHS
+
+/* Tidy meters, 23 pixels high: thin gray bars, yellow from -12dB, red from -3dB.
+ * These are refreshed all the time, so every pixel is written only once (no flicker),
+ * and the text is printed without formatting (faster). */
+static void draw_meter_tidy(int x, int y, int width, int height, struct audio_level * level, const char * label)
+{
+    const int32_t db_peak_fast = audio_level_to_db( level->peak_fast );
+    const int32_t db_peak = audio_level_to_db( level->peak );
+
+    /* levels go from -40 to 0 */
+    int bar_x = x + 6 + bmp_string_width(FONT_SMALL, label);
+    int bar_w = x + width - 30 - bar_x;
+    int bar = bar_w + db_peak_fast * bar_w / 40;
+    int peak = MIN(MAX(bar_w + db_peak * bar_w / 40, bar), bar_w - 3);
+    bar = MAX(MIN(bar, peak), 0);
+    peak = MAX(peak, 0);
+
+    /* the bar, one color after another, with a small black border at both ends */
+    const int ends[] = { 0, MIN(bar, bar_w * 28/40), MIN(bar, bar_w * 37/40), bar, peak, peak + 3, bar_w, bar_w + 4 };
+    const uint8_t colors[] = {
+        COLOR_BLACK, COLOR_GRAY(72), COLOR_YELLOW, COLOR_RED, COLOR_GRAY(18),
+        db_peak < -12 ? COLOR_WHITE : db_peak < -3 ? COLOR_YELLOW : COLOR_RED,
+        COLOR_GRAY(18), COLOR_BLACK
+    };
+
+    uint8_t * row = bmp_vram() + BM(bar_x, y);
+    for (int i = 0; i < height; i++, row += BMPPITCH)
+    {
+        if (i < 3 || i >= 9)
+        {
+            memset(row - 4, COLOR_BLACK, bar_w + 8);
+            continue;
+        }
+        for (int k = 0, start = -4; k < COUNT(ends); k++)
+        {
+            if (ends[k] <= start) continue;
+            memset(row + start, colors[k], ends[k] - start);
+            start = ends[k];
+        }
+    }
+
+    int fnt = FONT(FONT_SMALL, COLOR_GRAY(60), COLOR_BLACK);
+    int db = COERCE(-db_peak, 1, 99);
+    char msg[4] = { db < 10 ? ' ' : '-', db < 10 ? '-' : '0' + db / 10, '0' + db % 10, 0 };
+    int x_label = x + 2;
+    int x_db = x + width - 26;
+    bmp_puts(fnt, &x_label, &y, label);
+    bmp_puts(fnt, &x_db, &y, msg);
+}
+
+static void draw_meters_tidy(int x, int y, int width)
+{
+    /* LEFT and RIGHT are too long, but keep the input names, if any */
+    int is_default = streq(left_label, "LEFT ");
+
+    bmp_fill(COLOR_BLACK, x, y, 2, 23);
+    draw_meter_tidy(x, y, width, 11, &audio_levels[0], is_default ? "L" : left_label);
+#if !(defined(CONFIG_500D) || defined(CONFIG_1100D))         // mono mic on 500d and 1100d
+    draw_meter_tidy(x, y + 11, width, 12, &audio_levels[1], is_default ? "R" : right_label);
+#endif
+}
+
+#else /* FEATURE_TIDY_GRAPHS */
+
 static uint8_t
 db_to_color(
             int                 db
@@ -327,6 +392,8 @@ draw_ticks(
     }
 }
 
+#endif /* FEATURE_TIDY_GRAPHS */
+
 static int audio_cmd_to_gain_x1000(int cmd);
 
 /* these will be set by the LV info bar manager */
@@ -375,10 +442,19 @@ static void draw_meters(void)
         return;
     }
     
+#ifdef FEATURE_TIDY_GRAPHS
+    if (menu_active_and_not_hidden())
+    {
+        x0 = 20;
+        width = 680;
+    }
+    draw_meters_tidy(x0, y0, width);
+#else
     draw_meter( x0, y0 + 0, 10, &audio_levels[0], left_label, width);
     draw_ticks( x0, y0 + 10, 2, width);
 #if !(defined(CONFIG_500D) || defined(CONFIG_1100D))         // mono mic on 500d and 1100d
     draw_meter( x0, y0 + 12, 10, &audio_levels[1], right_label, width);
+#endif
 #endif
 
         if (gui_menu_shown() && alc_enable)
@@ -400,8 +476,22 @@ static LVINFO_UPDATE_FUNC(audio_meter_update)
     {
         /* if it's alone, draw it big; if not, draw it smaller */
         int is_big = fontspec_width(item->fontspec) >= fontspec_width(FONT_MED_LARGE);
+        #ifdef FEATURE_TIDY_GRAPHS
+        int label_width = 0; /* included */
+        #else
         int label_width = AUDIO_METER_OFFSET*4;
+        #endif
         item->width = MIN((is_big ? 720 : 360) / 40 * 40, 720-item->x);
+        
+        if (lvinfo_tidy_style())
+        {
+            item->width = 200;
+            item->custom_drawing = 1;
+            
+            /* no meters unless there is enough space for them (can_draw) */
+            audio_meter_width = INT_MIN;
+            if (!can_draw) return;
+        }
         
         audio_meter_x = item->x - item->width/2;
         audio_meter_y = item->y;

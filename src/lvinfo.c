@@ -566,10 +566,488 @@ void lvinfo_align_and_display(struct lvinfo_item * items[], int count, int bar_x
     #endif
 }
 
+#ifdef FEATURE_TIDY_LVINFO
+
+/* Tidy info bars: each item has its own place, so nothing moves when some value changes.
+ * Exposure settings are large and white, the others are small and gray; filled boxes are only for warnings.
+ * The items, their update functions and the refresh rate are the same as with the classic bars. */
+
+#define TIDY_LEFT 20
+#define TIDY_RIGHT 700
+#define TIDY_GAP 20
+#define TIDY_SMALL_GAP 14
+#define TIDY_MIN_GAP 16         /* between left and right side */
+#define TIDY_GRAY (is_movie_mode() ? COLOR_GRAY(55) : COLOR_GRAY(80))   /* photo mode: brighter, because the bars are over the image */
+#define TIDY_DOT_WIDTH 26
+
+int lvinfo_tidy_style()
+{
+    #ifdef FEATURE_TIDY_PHOTO_BARS
+    return 1;
+    #else
+    return is_movie_mode();
+    #endif
+}
+
+static LVINFO_UPDATE_FUNC(tidy_status_update);
+static LVINFO_UPDATE_FUNC(tidy_note_update);
+static struct lvinfo_item tidy_status = { .name = "Tidy status", .update = tidy_status_update };
+static struct lvinfo_item tidy_note   = { .name = "Tidy note",   .update = tidy_note_update   };
+
+/* these are not displayed directly; tidy_status and tidy_note will show their contents */
+static struct lvinfo_item * tidy_rec_raw = 0;
+static struct lvinfo_item * tidy_rec_h264 = 0;
+static struct lvinfo_item * tidy_free_space = 0;
+
+enum tidy_place { TIDY_SOURCE, TIDY_MAIN, TIDY_SMALL, TIDY_SMALL_RIGHT };
+
+struct tidy_slot
+{
+    const char * name;          /* item name; 0 = all other items from this bar */
+    uint8_t bottom;             /* which bar? */
+    uint8_t place;              /* from the left edge (main or small font), or from the right edge? */
+    uint8_t rank;               /* not enough space? the items with low rank will disappear first */
+    int16_t min_x;              /* preferred position */
+    int16_t reserve;            /* reserved width, so the next items will not move */
+};
+
+#define TIDY_RANK_KEEP 45       /* reduce the font size before hiding these */
+#define TIDY_RANK_OTHER 50
+
+static const struct tidy_slot tidy_slots[] = {
+    { "Rec. Status",            0, TIDY_SOURCE, 0, 0, 0 },
+    { "REC indicators",         0, TIDY_SOURCE, 0, 0, 0 },
+    { "Free space",             0, TIDY_SOURCE, 0, 0, 0 },
+    { "Tidy status",            0, TIDY_MAIN,        100, 0, 0 },
+    { "Pic Quality",            0, TIDY_MAIN,         80, 0, 0 },
+    { "FPS",                    0, TIDY_MAIN,         70, 0, 85 },
+    { "Tidy note",              0, TIDY_MAIN,         90, 0, 90 },
+    { "Clock",                  0, TIDY_SMALL_RIGHT,  20, 0, 0 },
+    { "Temperature",            0, TIDY_SMALL_RIGHT,  44, 0, 0 },
+    { "Pic.Style",              0, TIDY_SMALL_RIGHT,  14, 0, 0 },
+    { "MVI number",             0, TIDY_SMALL_RIGHT,  10, 0, 0 },
+    { "ALO/HTP",                0, TIDY_SMALL_RIGHT,  12, 0, 0 },
+    { "Disp preset",            0, TIDY_SMALL_RIGHT,  22, 0, 0 },
+    { 0,                        0, TIDY_SMALL_RIGHT,  TIDY_RANK_OTHER, 0, 0 },
+    { "Audio meters",           0, TIDY_SMALL_RIGHT,  42, 0, 0 },
+
+    { "Mode",                   1, TIDY_SMALL,        15, 0, 0 },
+    { "Crop info",              1, TIDY_SMALL,        45, 0, 0 },
+    { "Focal len",              1, TIDY_SMALL,        25, 0, 0 },
+    { "IS",                     1, TIDY_SMALL,        10, 0, 0 },
+    { "AF/MF",                  1, TIDY_SMALL,        35, 0, 0 },
+    { "Focus dist",             1, TIDY_SMALL,        30, 0, 0 },
+    { "Exposure Compensation",  1, TIDY_SMALL,        TIDY_RANK_OTHER, 0, 0 },
+    { 0,                        1, TIDY_SMALL,        TIDY_RANK_OTHER, 0, 0 },
+    { "Aperture",               1, TIDY_MAIN,         90, 222, 60 },
+    { "Shutter",                1, TIDY_MAIN,         90, 0, 64 },
+    { "ISO",                    1, TIDY_MAIN,         90, 0, 90 },
+    { "White Balance",          1, TIDY_MAIN,         90, 0, 0 },
+    { "Battery",                1, TIDY_SMALL_RIGHT,  80, 0, 0 },
+};
+
+/* all items, in the same order as in tidy_slots; the first ones are for the top bar */
+static GUARDED_BY(lvinfo_sem)   struct lvinfo_item * tidy_items[MAX_ITEMS + 2];
+static GUARDED_BY(lvinfo_sem)   const struct tidy_slot * tidy_item_slots[MAX_ITEMS + 2];
+static GUARDED_BY(lvinfo_sem)   int tidy_count = 0;
+static GUARDED_BY(lvinfo_sem)   int tidy_top_count = 0;
+
+static const struct tidy_slot * tidy_find_slot(struct lvinfo_item * item)
+{
+    int bottom = (item->which_bar == LV_BOTTOM_BAR_ONLY || item->which_bar == LV_PREFER_BOTTOM_BAR);
+    const struct tidy_slot * other = 0;
+    for (int i = 0; i < COUNT(tidy_slots); i++)
+    {
+        const struct tidy_slot * slot = &tidy_slots[i];
+        if (!slot->name)
+        {
+            if (slot->bottom == bottom) other = slot;
+        }
+        else if (item->name && streq(slot->name, item->name))
+        {
+            return slot;
+        }
+    }
+    return other;
+}
+
+/* only needed when new items are registered */
+static REQUIRES(lvinfo_sem)
+void tidy_assign_slots()
+{
+    const struct tidy_slot * slot_of[MAX_ITEMS + 2];
+    struct lvinfo_item * all[MAX_ITEMS + 2];
+    int count = 0;
+    
+    for (int i = 0; i < _info_items_count; i++)
+    {
+        all[count++] = _info_items[i];
+    }
+    all[count++] = &tidy_status;
+    all[count++] = &tidy_note;
+
+    for (int i = 0; i < count; i++)
+    {
+        slot_of[i] = tidy_find_slot(all[i]);
+        if (!all[i]->name) continue;
+        if (streq(all[i]->name, "Rec. Status"))    tidy_rec_raw = all[i];
+        if (streq(all[i]->name, "REC indicators")) tidy_rec_h264 = all[i];
+        if (streq(all[i]->name, "Free space"))     tidy_free_space = all[i];
+    }
+
+    tidy_count = tidy_top_count = 0;
+    for (int s = 0; s < COUNT(tidy_slots); s++)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            if (slot_of[i] == &tidy_slots[s])
+            {
+                tidy_items[tidy_count] = all[i];
+                tidy_item_slots[tidy_count] = slot_of[i];
+                tidy_count++;
+                if (!tidy_slots[s].bottom) tidy_top_count++;
+            }
+        }
+    }
+}
+
+/* the source items are always updated before calling these; if they have nothing to say, their value is empty */
+static const char * tidy_source_value(struct lvinfo_item * item)
+{
+    return (item && item->value && !item->disabled) ? item->value : "";
+}
+
+/* left side: standby, or red dot + recording time */
+static LVINFO_UPDATE_FUNC(tidy_status_update)
+{
+    LVINFO_BUFFER(24);
+    if (!is_movie_mode()) return;
+    int dot = COLOR_RED;
+    const char * raw = tidy_source_value(tidy_rec_raw);
+    const char * h264 = tidy_source_value(tidy_rec_h264);
+
+    if (raw[0])
+    {
+        int color = tidy_rec_raw->color_bg;
+        if (color == COLOR_BLUE)    dot = COLOR_LIGHT_BLUE;     /* pre-recording */
+        if (color == COLOR_YELLOW)  dot = COLOR_YELLOW;         /* preparing, finishing */
+        
+        snprintf(buffer, sizeof(buffer), "%s", raw);
+
+        /* time left: see tidy_note */
+        char * left = strchr(buffer, '~');
+        if (left && left > buffer) left[-1] = 0;
+
+        if (!strchr(buffer, ':'))
+        {
+            /* recording stopped (number of frames: see tidy_note) */
+            snprintf(buffer, sizeof(buffer), "STOP");
+            dot = 0;
+        }
+    }
+    else if (h264[0])
+    {
+        while (*h264 == ' ') h264++;
+        snprintf(buffer, sizeof(buffer), "%s", h264);
+        if (tidy_rec_h264->color_fg == COLOR_RED)
+        {
+            /* card almost full */
+            item->color_fg = COLOR_WHITE;
+            item->color_bg = COLOR_RED;
+            dot = COLOR_WHITE;
+        }
+    }
+    else if (RECORDING)
+    {
+        snprintf(buffer, sizeof(buffer), "REC");
+    }
+    else
+    {
+        snprintf(buffer, sizeof(buffer), "STBY");
+        dot = 0;
+    }
+    
+    if (!dot) item->color_fg = TIDY_GRAY;
+
+    int dot_width = dot ? TIDY_DOT_WIDTH : 0;
+    item->width = MAX(bmp_string_width(item->fontspec, buffer) + dot_width, 106);
+    item->custom_drawing = 1;
+
+    if (can_draw)
+    {
+        int x = item->x - item->width/2;
+        if (dot)
+        {
+            int r = 8;
+            int dx = r;
+            int y = item->y + item->height/2 - 1;
+            for (int dy = 0; dy <= r; dy++)
+            {
+                while (dx * dx + dy * dy > r * r + r) dx--;
+                bmp_fill(dot, x + 9 - dx, y - dy, 2 * dx + 1, 1);
+                bmp_fill(dot, x + 9 - dx, y + dy, 2 * dx + 1, 1);
+            }
+        }
+        int fnt = FONT(item->fontspec, item->color_fg, item->color_bg) & ~FONT_ALIGN_MASK;
+        bmp_printf(fnt, x + dot_width, item->y, "%s", buffer);
+    }
+}
+
+/* free space; while recording: warnings about the card speed */
+static LVINFO_UPDATE_FUNC(tidy_note_update)
+{
+    LVINFO_BUFFER(24);
+    const char * raw = tidy_source_value(tidy_rec_raw);
+    
+    if (!raw[0])
+    {
+        snprintf(buffer, sizeof(buffer), "%s", tidy_source_value(tidy_free_space));
+        return;
+    }
+
+    int color = tidy_rec_raw->color_bg;
+    char * left = strchr(raw, '~');
+    
+    if (left)
+    {
+        snprintf(buffer, sizeof(buffer), "Stops in %d s", atoi(left + 1));
+    }
+    else if (!strchr(raw, ':'))
+    {
+        /* recording stopped, number of frames */
+        snprintf(buffer, sizeof(buffer), "%s", raw);
+    }
+    else if (color == COLOR_ORANGE)
+    {
+        snprintf(buffer, sizeof(buffer), "May stop");
+    }
+
+    if (color == COLOR_ORANGE)
+    {
+        item->color_fg = COLOR_ORANGE;
+    }
+    else if (color == COLOR_DARK_RED && buffer[0])
+    {
+        item->color_bg = COLOR_RED;
+    }
+}
+
+/* returns 1 if everything fits */
+static REQUIRES(lvinfo_sem)
+int tidy_layout(int first, int last, int use_reserved_space)
+{
+    int left = TIDY_LEFT;
+    int right = TIDY_RIGHT;
+    int left_end = 0;
+    int right_start = TIDY_RIGHT;
+    int prev_small = 0;
+    
+    for (int i = first; i < last; i++)
+    {
+        struct lvinfo_item * item = tidy_items[i];
+        const struct tidy_slot * slot = tidy_item_slots[i];
+        int active = is_active(item);
+        int gap = slot->place == TIDY_MAIN ? TIDY_GAP : TIDY_SMALL_GAP;
+
+        if (slot->place == TIDY_SMALL_RIGHT)
+        {
+            if (!active) continue;
+            right_start = right - item->width;
+            item->x = right_start + item->width/2;
+            right = right_start - gap;
+        }
+        else if (slot->place != TIDY_SOURCE)
+        {
+            int width = active ? item->width : 0;
+            if (slot->place == TIDY_MAIN && prev_small)
+            {
+                left += TIDY_GAP - TIDY_SMALL_GAP;
+                prev_small = 0;
+            }
+            if (use_reserved_space)
+            {
+                left = MAX(left, slot->min_x);
+                if (!item->hidden) width = MAX(width, slot->reserve);
+            }
+            if (!width) continue;
+            item->x = left + item->width/2;
+            left_end = left + width;
+            left = left_end + gap;
+            prev_small = (slot->place == TIDY_SMALL);
+        }
+    }
+
+    return left_end + TIDY_MIN_GAP <= right_start;
+}
+
+static REQUIRES(lvinfo_sem)
+void tidy_update_items(int first, int last, int bg, int font)
+{
+    for (int i = first; i < last; i++)
+    {
+        struct lvinfo_item * item = tidy_items[i];
+        int is_main = (tidy_item_slots[i]->place == TIDY_MAIN);
+        int is_white = is_main || tidy_item_slots[i]->rank == TIDY_RANK_OTHER;
+        int fnt = FONT(is_main ? font : (int)FONT_MED, is_white ? COLOR_WHITE : TIDY_GRAY, bg) | FONT_ALIGN_CENTER;
+        
+        lvinfo_update_items(&item, 1, fnt);
+        
+        if (item->color_bg != bg)
+        {
+            /* gray on colored background is hard to read */
+            if (item->color_fg == TIDY_GRAY) item->color_fg = COLOR_WHITE;
+            if (item->width && !item->custom_drawing) item->width += 16;
+        }
+        
+        /* green is not a warning here */
+        if (is_main && item->color_fg == COLOR_GREEN1) item->color_fg = COLOR_YELLOW;
+    }
+}
+
+/* hide the least important item; returns 0 if there's nothing to hide */
+static REQUIRES(lvinfo_sem)
+int tidy_hide_one(int first, int last, int max_rank)
+{
+    int best = -1;
+    for (int i = first; i < last; i++)
+    {
+        int rank = tidy_item_slots[i]->rank;
+        if (tidy_item_slots[i]->place == TIDY_SOURCE || !is_active(tidy_items[i])) continue;
+        if (tidy_items[i]->color_bg == COLOR_RED || tidy_items[i]->color_bg == COLOR_ORANGE) continue;  /* warnings */
+        if (rank < max_rank && (best < 0 || rank < tidy_item_slots[best]->rank)) best = i;
+    }
+    if (best < 0) return 0;
+    tidy_items[best]->hidden = 1;
+    return 1;
+}
+
+/* bring back the hidden items that still have enough space, starting with the most important ones */
+static REQUIRES(lvinfo_sem)
+void tidy_unhide(int first, int last, int use_reserved_space)
+{
+    int changed = 0;
+    for (int rank = TIDY_RANK_KEEP - 1; rank > 0; rank--)
+    {
+        for (int i = first; i < last; i++)
+        {
+            if (tidy_item_slots[i]->rank != rank || !tidy_items[i]->hidden) continue;
+            tidy_items[i]->hidden = 0;
+            if (!tidy_layout(first, last, use_reserved_space)) tidy_items[i]->hidden = 1;
+            changed = 1;
+        }
+    }
+    if (changed) tidy_layout(first, last, use_reserved_space);
+}
+
+static REQUIRES(lvinfo_sem)
+void tidy_find_layout(int first, int last, int bg)
+{
+    int bottom = tidy_item_slots[first]->bottom;
+    
+    for (int small = 0; small < 2; small++)
+    {
+        tidy_update_items(first, last, bg, small ? FONT_MED : FONT_MED_LARGE);
+        
+        do
+        {
+            /* top bar: standby and recording should look the same, so the reserved space is more important */
+            for (int reserved = 1; reserved >= (bottom || small ? 0 : 1); reserved--)
+            {
+                if (tidy_layout(first, last, reserved))
+                {
+                    tidy_unhide(first, last, reserved);
+                    return;
+                }
+            }
+        }
+        while (tidy_hide_one(first, last, small ? 255 : TIDY_RANK_KEEP));
+    }
+}
+
+/* draw one item and fill the space before it; returns the right edge */
+static REQUIRES(lvinfo_sem)
+int tidy_draw_item(struct lvinfo_item * item, int prev_right, int bar_y, int bar_height, int bg)
+{
+    int left = item->x - item->width/2;
+    if (left < prev_right) return prev_right;
+    
+    item->y = bar_y + (bar_height - item->height + 1) / 2 + 1;
+    
+    int start = (item->color_bg == bg) ? prev_right : left;
+    if (start > prev_right) bmp_fill(bg, prev_right, bar_y, start - prev_right, bar_height);
+    bmp_fill(item->color_bg, start, bar_y, left + item->width - start, bar_height);
+    
+    if (item->custom_drawing)
+    {
+        if (item->update) item->update(item, 1);
+    }
+    else
+    {
+        bmp_printf(FONT(item->fontspec, item->color_fg, item->color_bg), item->x, item->y, "%s", item->value);
+    }
+    return left + item->width;
+}
+
+static REQUIRES(lvinfo_sem)
+void tidy_display_bar(int bottom, int bar_y, int bar_height)
+{
+    if (tidy_count != _info_items_count + 2)
+    {
+        tidy_assign_slots();
+    }
+
+    int first = bottom ? tidy_top_count : 0;
+    int last = bottom ? tidy_count : tidy_top_count;
+    
+    int bg = bottom ? BOTTOMBAR_BGCOLOR : TOPBAR_BGCOLOR;
+    if (bg == 0) bg = COLOR_BG_DARK;
+
+    tidy_find_layout(first, last, bg);
+
+    int x = 0;
+    for (int i = first; i < last; i++)
+    {
+        int place = tidy_item_slots[i]->place;
+        if ((place == TIDY_MAIN || place == TIDY_SMALL) && is_active(tidy_items[i]))
+        {
+            x = tidy_draw_item(tidy_items[i], x, bar_y, bar_height, bg);
+        }
+    }
+    for (int i = last - 1; i >= first; i--)
+    {
+        if (tidy_item_slots[i]->place == TIDY_SMALL_RIGHT && is_active(tidy_items[i]))
+        {
+            x = tidy_draw_item(tidy_items[i], x, bar_y, bar_height, bg);
+        }
+    }
+    bmp_fill(bg, x, bar_y, TOTAL_WIDTH - x, bar_height);
+}
+
+#endif /* FEATURE_TIDY_LVINFO */
+
 EXCLUDES(lvinfo_sem)
 void lvinfo_display(int top, int bottom)
 {
     take_semaphore(lvinfo_sem, 0);
+
+#ifdef FEATURE_TIDY_LVINFO
+    static int prev_tidy = 0;
+    int tidy = lvinfo_tidy_style();
+    if (tidy)
+    {
+        if (top)    tidy_display_bar(0, get_ml_topbar_pos(), 32);
+        if (bottom) tidy_display_bar(1, get_ml_bottombar_pos(), 32);
+        prev_tidy = 1;
+        give_semaphore(lvinfo_sem);
+        return;
+    }
+    if (prev_tidy)
+    {
+        /* back to the classic style: all fonts and positions were changed */
+        lvinfo_refresh_layout();
+        prev_tidy = 0;
+    }
+#endif
 
     static int refresh_timer = INT_MIN;
     if (layout_dirty && should_run_polling_action(2000, &refresh_timer))

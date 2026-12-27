@@ -3328,6 +3328,32 @@ static LVINFO_UPDATE_FUNC(batt_update)
     #endif
     item->custom_drawing = 1;
     
+    #if defined(FEATURE_TIDY_LVINFO) && defined(CONFIG_BATTERY_INFO)
+    if (lvinfo_tidy_style())
+    {
+        /* text and horizontal icon, same color as the other small items (unless it's low) */
+        int level = COERCE(GetBatteryLevel(), 0, 100);
+        int color = 
+            battery_level_bars == 0 ? COLOR_RED :
+            battery_level_bars == 1 ? COLOR_YELLOW : 
+            item->color_fg;
+        char msg[8];
+        snprintf(msg, sizeof(msg), "%d%%", level);
+        item->height = font_med.height;
+        item->width = bmp_string_width(FONT_MED, msg) + 42;
+        if (can_draw)
+        {
+            int right = item->x - item->width/2 + item->width;
+            int y = item->y + 5;
+            bmp_printf(FONT(FONT_MED, color, item->color_bg) | FONT_ALIGN_RIGHT, right - 42, item->y, "%s", msg);
+            bmp_draw_rect(color, right - 34, y, 30, 15);
+            bmp_fill(color, right - 3, y + 4, 3, 7);
+            bmp_fill(color, right - 32, y + 2, 27 * level / 100, 12);
+        }
+        return;
+    }
+    #endif
+
     if (can_draw)
     {
         int xr = item->x - item->width/2;

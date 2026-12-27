@@ -211,6 +211,198 @@ static int hist_dot_label(int over, int hist_total_px)
 
 static int (*auto_ettr_export_correction)(int* out) = MODULE_FUNCTION(auto_ettr_export_correction);
 
+#ifdef FEATURE_TIDY_GRAPHS
+
+#define HIST_LABEL_HEIGHT 24
+
+/* erase the area above the graph; the cropmarks under it (saved in the mirror) have to be restored */
+static void hist_erase_label(int x_origin, int y_origin)
+{
+    uint8_t * B = bmp_vram();
+    uint8_t * M = get_bvram_mirror();
+    int keep_cropmarks = M && !gui_menu_shown();
+
+    for (int y = y_origin; y < y_origin + HIST_LABEL_HEIGHT; y++)
+    {
+        for (int x = x_origin; x < x_origin + HIST_WIDTH; x++)
+        {
+            uint8_t m = keep_cropmarks ? M[BM(x,y)] : 0;
+            B[BM(x,y)] = (m & 0x80) ? m & ~0x80 : COLOR_EMPTY;
+        }
+    }
+}
+
+/* tidy histogram: gray, with the colors only where the channels are different;
+ * text and clip warnings are above the graph, so they don't cover it.
+ * Each column is made of solid runs (this is a lot faster than choosing the color of every pixel). */
+static void hist_draw_image_tidy(int x_origin, int y_origin)
+{
+    static const uint8_t channel_colors[] = { COLOR_RED, COLOR_GREEN1, COLOR_LIGHT_BLUE };
+
+    uint8_t * row = bmp_vram() + x_origin + y_origin * BMPPITCH;
+    int log_max = log_length(histogram.max);
+    int underexposed_level = -1;
+    int bar_pos = 0;
+
+    #ifdef FEATURE_RAW_HISTOGRAM
+    int stops_until_overexposure = 0;
+    unsigned int visible_thr = histogram.total_px / 10000;
+    if (histogram.is_raw)
+    {
+        underexposed_level = COERCE((1200 - raw_info.dynamic_range) * HIST_WIDTH / 1200, 0, HIST_WIDTH-1);
+    }
+    #endif
+
+    #define HIST_SIZE(v) (hist_log ? (int)(log_length(v) * hist_height / log_max) : (int)((v) * hist_height / histogram.max))
+
+    for (int i = 0; i < HIST_WIDTH; i++)
+    {
+        int lo, mid, hi;
+        int top_color = COLOR_RED;
+        int color = COLOR_GRAY(62);
+
+        if (histogram.is_rgb)
+        {
+            int r = HIST_SIZE(histogram.hist_r[i]);
+            int g = HIST_SIZE(histogram.hist_g[i]);
+            int b = HIST_SIZE(histogram.hist_b[i]);
+            lo = MIN(MIN(r, g), b);
+            hi = MAX(MAX(r, g), b);
+            mid = r + g + b - lo - hi;
+            if (hi != r) top_color = (hi == g) ? COLOR_GREEN1 : COLOR_LIGHT_BLUE;
+        }
+        else
+        {
+            lo = mid = hi = HIST_SIZE(histogram.hist[i]);
+            #if defined(FEATURE_FALSE_COLOR)
+            int false_color = falsecolor_fordraw(((i << 8) / HIST_WIDTH) & 0xFF);
+            if (false_color != COLOR_WHITE) color = false_color;
+            #endif
+        }
+
+        /* below the noise floor */
+        if (i <= underexposed_level) color = COLOR_GRAY(30);
+
+        uint8_t * col = row + i;
+        int y = hist_height;
+        for ( ; y > hi ; y--, col += BMPPITCH) *col = COLOR_BG;
+        for ( ; y > mid; y--, col += BMPPITCH) *col = top_color;
+        for ( ; y > lo ; y--, col += BMPPITCH) *col = COLOR_GRAY(36);
+        for ( ; y > 0  ; y--, col += BMPPITCH) *col = color;
+
+        #ifdef FEATURE_RAW_HISTOGRAM
+        if (histogram.is_raw)
+        {
+            /* one mark for each EV */
+            if (i == bar_pos)
+            {
+                if (i) for (int k = 0; k < 4; k++) row[i + k * BMPPITCH] = COLOR_GRAY(50);
+                bar_pos = (((bar_pos+1)*12/HIST_WIDTH) + 1) * HIST_WIDTH/12;
+            }
+
+            /* compute a basic ETTR hint */
+            if (histogram.hist_r[i] > visible_thr || histogram.hist_g[i] > visible_thr || histogram.hist_b[i] > visible_thr)
+                stops_until_overexposure = 120 - (i * 120 / (HIST_WIDTH-1));
+        }
+        #endif
+    }
+
+    /* anything to display above the graph? */
+    char msg[12] = "";
+    int is_ev = 0;
+    int over_exposed = 0;
+
+    #ifdef FEATURE_RAW_HISTOGRAM
+    if (histogram.is_raw)
+    {
+        if (hist_meter == HIST_METER_DYNAMIC_RANGE)
+        {
+            int dr = (raw_info.dynamic_range + 5) / 10;
+            snprintf(msg, sizeof(msg), "DR %d.%d", dr/10, dr%10);
+        }
+        else if (hist_meter == HIST_METER_ETTR_HINT)
+        {
+            /* our own hint: 0 means overexposed; from the ETTR module: 0 means the exposure is right */
+            over_exposed = (stops_until_overexposure == 0);
+
+            #ifdef CONFIG_MODULES
+            int ettr_stops = INT_MIN;
+            if (auto_ettr_export_correction(&ettr_stops) == 1 && ettr_stops != INT_MIN)
+            {
+                stops_until_overexposure = (ettr_stops+5)/10;
+                over_exposed = 0;
+            }
+            #endif
+
+            if (!over_exposed)
+            {
+                snprintf(msg, sizeof(msg), "%s%d.%d", FMT_FIXEDPOINT1S(stops_until_overexposure));
+                is_ev = 1;
+            }
+        }
+        else
+        {
+            snprintf(msg, sizeof(msg), "RAW");
+        }
+    }
+    #endif
+
+    int clip[3] = {0, 0, 0};
+    int num_clip = 0;
+    if (hist_warn)
+    {
+        int thr = MAX(histogram.total_px / 100000, 1); // start at 0.0001 with a tiny mark
+        const int i = HIST_WIDTH - 1;
+        clip[0] = histogram.is_rgb ? histogram.hist_r[i] : histogram.hist[i] + histogram.hist[i-1];
+        clip[1] = histogram.is_rgb ? histogram.hist_g[i] : 0;
+        clip[2] = histogram.is_rgb ? histogram.hist_b[i] : 0;
+        for (int c = 0; c < 3; c++)
+        {
+            if (clip[c] > thr) num_clip++;
+            else clip[c] = 0;
+        }
+    }
+
+    static int label_shown = 0;
+    y_origin -= HIST_LABEL_HEIGHT;
+
+    if (!msg[0] && !over_exposed && !num_clip)
+    {
+        if (label_shown) hist_erase_label(x_origin, y_origin);
+        label_shown = 0;
+        return;
+    }
+    label_shown = 1;
+
+    bmp_fill(COLOR_BLACK, x_origin, y_origin, HIST_WIDTH, HIST_LABEL_HEIGHT);
+
+    int x = x_origin + 6;
+    if (msg[0])
+    {
+        x += bmp_printf(FONT(FONT_MED, COLOR_WHITE, COLOR_BLACK), x, y_origin + 1, "%s", msg);
+        if (is_ev && !num_clip) bmp_printf(FONT(FONT_MED, COLOR_GRAY(55), COLOR_BLACK), x + 6, y_origin + 1, "EV");
+    }
+    else if (over_exposed && !num_clip)
+    {
+        bmp_printf(FONT(FONT_MED, COLOR_RED, COLOR_BLACK), x, y_origin + 1, "OVER");
+    }
+
+    /* clipped channels: colored squares, with percentage if there is enough space */
+    int step = msg[0] ? 13 : 40;
+    if (msg[0]) x = x_origin + HIST_WIDTH - 3 - num_clip * step;
+    for (int c = 0; c < 3; c++)
+    {
+        if (!clip[c]) continue;
+        int size = MIN(hist_dot_radius(clip[c], histogram.total_px) + 2, msg[0] ? 11 : 12);
+        int percent = hist_dot_label(clip[c], histogram.total_px);
+        bmp_fill(channel_colors[c], x + (12 - size) / 2, y_origin + 12 - size / 2, size, size);
+        if (!msg[0] && percent) bmp_printf(FONT(FONT_MED, COLOR_WHITE, COLOR_BLACK), x + 16, y_origin + 1, "%d", percent);
+        x += step;
+    }
+}
+
+#endif /* FEATURE_TIDY_GRAPHS */
+
 /** Draw the histogram image into the bitmap framebuffer.
  *
  * Draw one pixel at a time; it seems to be ok with err70.
@@ -240,6 +432,11 @@ void hist_draw_image(
     uint8_t * row = bvram + x_origin + y_origin * BMPPITCH;
     if( histogram.max == 0 )
         histogram.max = 1;
+
+    #ifdef FEATURE_TIDY_GRAPHS
+    hist_draw_image_tidy(x_origin, y_origin);
+    return;
+    #endif
 
     unsigned i, y;
 

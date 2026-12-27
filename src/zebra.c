@@ -941,6 +941,58 @@ static int zebra_rgb_solid_color(int underexposed, int clipR, int clipG, int cli
 #endif // FEATURE_ZEBRA
 
 #ifdef FEATURE_WAVEFORM
+
+#ifdef FEATURE_TIDY_GRAPHS
+/* same size, position and brightness levels as the classic waveform, but with transparent background and gray lines */
+static void FAST waveform_draw_image_tidy(int x_origin, int y_origin, int height)
+{
+    int factor = WAVEFORM_FACTOR;
+    int w = WAVEFORM_WIDTH * factor;
+    int smooth = (height < WAVEFORM_HEIGHT) ? 2 : 1;
+    int bg = (waveform_bg == COLOR_ALMOST_BLACK) ? COLOR_BG : waveform_bg;
+    uint8_t * const bvram = bmp_vram();
+
+    /* waveform level -> color */
+    uint8_t colors[256];
+    int num_empty = 0;
+    for (int i = 0; i < 256; i++)
+    {
+        int level = (i * smooth * 42) >> 7;
+        colors[i] = (level > 42 - 5) ? COLOR_RED : level + 38 + 5;
+        if (level == 0) num_empty++;
+    }
+
+    for (int row = 0; row < height; row++)
+    {
+        int y_bmp = y_origin + row;
+        if (y_bmp < 0 || y_bmp >= BMP_H_PLUS) continue;
+
+        int line = (row == height/4 || row == height/2 || row == height*3/4);
+        memset(colors, line ? COLOR_GRAY(28) : bg, num_empty);
+
+        int y = (smooth > 1) ? (row * WAVEFORM_HEIGHT + height - 1) / height : row / factor;
+        const uint8_t * src = &WAVEFORM_UNSAFE(0, WAVEFORM_HEIGHT - y - 1);
+        uint32_t * dst = (uint32_t *)(bvram + x_origin + y_bmp * BMPPITCH);
+
+        if (factor == 1)
+        {
+            for (int i = 0; i < w; i += 4, src += 4)
+                *dst++ = colors[src[0]] | (colors[src[1]] << 8) | (colors[src[2]] << 16) | ((uint32_t)colors[src[3]] << 24);
+        }
+        else if (factor == 2)
+        {
+            for (int i = 0; i < w; i += 4, src += 2)
+                *dst++ = (colors[src[0]] | ((uint32_t)colors[src[1]] << 16)) * 0x101;
+        }
+        else
+        {
+            for (int i = 0; i < w; i += 4, src++)
+                *dst++ = (uint32_t)colors[src[0]] * 0x01010101;
+        }
+    }
+}
+#endif
+
 /** Draw the waveform image into the bitmap framebuffer.
  *
  * Draw one pixel at a time; it seems to be ok with err70.
@@ -967,6 +1019,12 @@ waveform_draw_image(
     
     uint8_t * const bvram = bmp_vram();
     if (!bvram) return;
+
+    #ifdef FEATURE_TIDY_GRAPHS
+    waveform_draw_image_tidy(x_origin, y_origin, height);
+    return;
+    #endif
+
     unsigned pitch = BMPPITCH;
     if( histogram.max == 0 )
         histogram.max = 1;
@@ -2047,7 +2105,11 @@ static MENU_UPDATE_FUNC(global_draw_display)
     if (disp_profiles_0)
     {
         MENU_SET_RINFO("DISP %d", get_disp_mode());
+        #ifdef FEATURE_TIDY_MENU
+        if (entry->selected && info->can_custom_draw) bmp_printf(FONT(FONT_MED, COLOR_CYAN, COLOR_BLACK), 682, info->y + 5, Q_BTN_NAME);
+        #else
         if (entry->selected && info->can_custom_draw) bmp_printf(FONT(FONT_MED, COLOR_CYAN, COLOR_BLACK), 700 - font_med.width * strlen(Q_BTN_NAME), info->y + font_large.height, Q_BTN_NAME);
+        #endif
     }
 
     #ifdef CONFIG_5D3
@@ -2331,6 +2393,94 @@ static int spot_prev_xcb = 0;
 static int spot_prev_ycb = 0;
 static int spotmeter_dirty = 0;
 
+#ifdef FEATURE_TIDY_GRAPHS
+
+#define SPOT_FRAME (spotmeter_size + 8)     /* half size of the frame */
+#define SPOT_LABEL_HEIGHT 26
+
+static int spot_prev_label = 0;             /* half width of the label */
+static int spot_prev_frame = 0;             /* 0 = the frame was not displayed */
+
+/* clear an area; protect: do not allow the zebras to draw over it */
+static void FAST spotmeter_clear_area(int x1, int y1, int x2, int y2, int protect)
+{
+    uint8_t* M = get_bvram_mirror();
+    uint8_t* B = bmp_vram();
+    x1 &= ~3;
+    for (int y = y1; y <= y2; y++)
+    {
+        uint8_t* m = &M[BM(x1,y)];
+        uint32_t* b = (uint32_t*) &B[BM(x1,y)];
+        for (int x = x1; x <= x2; x += 4, m += 4)
+        {
+            uint32_t w = *(uint32_t*)m;
+            if (protect)
+            {
+                if ((w & 0x80808080) != 0x80808080)
+                {
+                    for (int i = 0; i < 4; i++)
+                        if (!(m[i] & 0x80)) m[i] = 0x80;
+                }
+            }
+            else if (w == 0x80808080)
+            {
+                *(uint32_t*)m = 0;
+            }
+            else
+            {
+                for (int i = 0; i < 4; i++)
+                    if (m[i] == 0x80) m[i] = 0;
+            }
+            *b++ = 0;
+        }
+    }
+}
+
+static void spotmeter_clear(int xcb, int ycb, int frame, int label, int protect)
+{
+    if (frame) spotmeter_clear_area(xcb - frame, ycb - frame, xcb + frame + 2, ycb + frame + 2, protect);
+    int y = ycb + SPOT_FRAME + 9;
+    spotmeter_clear_area(xcb - label, y, xcb + label, y + SPOT_LABEL_HEIGHT - 1, protect);
+}
+
+/* corners of a square frame, with shadow; the label is right under it */
+static void spotmeter_draw_tidy(int xcb, int ycb, int show_frame, const char * msg)
+{
+    int r = SPOT_FRAME;
+    int width = bmp_string_width(FONT_MED, msg) + 18;
+    int x = xcb - width/2;
+    int y = ycb + r + 9;
+
+    spot_prev_frame = show_frame ? r : 0;
+    spot_prev_label = width/2 + 1;
+    spotmeter_clear(xcb, ycb, spot_prev_frame, spot_prev_label, 1);
+
+    if (show_frame)
+    {
+        for (int shadow = 1; shadow >= 0; shadow--)
+        {
+            int color = shadow ? COLOR_BLACK : COLOR_WHITE;
+            int x1 = xcb - r + shadow, x2 = xcb + r + shadow;
+            int y1 = ycb - r + shadow, y2 = ycb + r + shadow;
+            for (int i = 0; i < 2; i++)
+            {
+                int yh = i ? y2 : y1;
+                int yv = i ? y2 - 7 : y1;
+                bmp_fill(color, x1, yh, 8, 2);
+                bmp_fill(color, x2 - 7, yh, 8, 2);
+                bmp_fill(color, x1, yv, 2, 9);
+                bmp_fill(color, x2, yv, 2, 9);
+            }
+        }
+    }
+
+    bmp_fill(COLOR_BLACK, x + 1, y, width - 2, SPOT_LABEL_HEIGHT);
+    bmp_fill(COLOR_BLACK, x, y + 1, width, SPOT_LABEL_HEIGHT - 2);
+    bmp_printf(FONT(FONT_MED, COLOR_WHITE, COLOR_BLACK), x + 9, y + 2, "%s", msg);
+}
+
+#endif /* FEATURE_TIDY_GRAPHS */
+
 // will be called from prop_handler PROP_LV_AFFRAME
 // no BMP_LOCK here, please
 void
@@ -2341,6 +2491,12 @@ spotmeter_erase()
 
     int xcb = spot_prev_xcb;
     int ycb = spot_prev_ycb;
+
+    #ifdef FEATURE_TIDY_GRAPHS
+    spotmeter_clear(xcb, ycb, spot_prev_frame, spot_prev_label, 0);
+    return;
+    #endif
+
     int dx = spotmeter_formula == 2 ? 52 : (spotmeter_formula == SPTMTR_F_RGB_PERCENT ? 80: 26); 
     int y0 = -13;
     uint32_t* M = (uint32_t*)get_bvram_mirror();
@@ -2418,10 +2574,12 @@ static void spotmeter_step()
         ycb = COERCE(ycb, os.y0 + 50, os.y_max - 50);
     }
     
+    #ifndef FEATURE_TIDY_GRAPHS
     // save coords, so we know where to erase the spotmeter from
     spot_prev_xcb = xcb;
     spot_prev_ycb = ycb;
     spotmeter_dirty = 1;
+    #endif
     
     int xcl = BM2LV_X(xcb);
     int ycl = BM2LV_Y(ycb);
@@ -2483,6 +2641,47 @@ static void spotmeter_step()
     }
     #endif
     
+    #ifdef FEATURE_TIDY_GRAPHS
+    {
+        char msg[24];
+        int uyvy = UYVY_PACK(su,sy,sv,sy);
+        int R,G,B,Y;
+
+        /* will fall back to percent if no raw data is available */
+        snprintf(msg, sizeof(msg), "%d%%", scaled);
+
+        #ifdef FEATURE_RAW_SPOTMETER
+        if (spotmeter_formula == 3 && can_use_raw_overlays())
+        {
+            snprintf(msg, sizeof(msg), "-%d.%d EV", -raw_ev/10, -raw_ev%10);
+        }
+        #endif
+
+        if (spotmeter_formula == 1)
+        {
+            snprintf(msg, sizeof(msg), "%d", sy);
+        }
+        else if (spotmeter_formula == 2)
+        {
+            COMPUTE_UYVY2YRGB(uyvy, Y, R, G, B);
+            snprintf(msg, sizeof(msg), "#%02x%02x%02x", R,G,B);
+        }
+        else if (spotmeter_formula == SPTMTR_F_RGB_PERCENT)
+        {
+            COMPUTE_UYVY2YRGB(uyvy, Y, R, G, B);
+            snprintf(msg, sizeof(msg), "%d%% %d%% %d%%", R*100/255, G*100/255, B*100/255);
+        }
+
+        spotmeter_draw_tidy(xcb, ycb, !arrow_keys_shortcuts_active(), msg);
+
+        // save coords, so we know where to erase the spotmeter from
+        spot_prev_xcb = xcb;
+        spot_prev_ycb = ycb;
+        spotmeter_dirty = 1;
+        return;
+    }
+    #endif
+
     // spotmeter color: 
     // black on transparent, if brightness > 60%
     // white on transparent, if brightness < 50%

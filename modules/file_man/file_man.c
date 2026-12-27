@@ -36,6 +36,7 @@ typedef struct _multi_files
 {
     struct _multi_files *next;
     char name[FIO_MAX_PATH_LENGTH];
+    unsigned int size;
 }FILES_LIST;
 
 enum _FILER_OP {
@@ -55,6 +56,7 @@ struct filetype_handler
 
 //Global values
 static char gPath[FIO_MAX_PATH_LENGTH];
+static unsigned int gFileSize; /* only valid when gPath is a file */
 static char gStatusMsg[60];
 static unsigned int op_mode;
 
@@ -96,10 +98,11 @@ static MENU_SELECT_FUNC(BrowseUpMenu);
 static MENU_SELECT_FUNC(FileCopyStart);
 static MENU_SELECT_FUNC(FileMoveStart);
 static MENU_SELECT_FUNC(FileOpCancel);
-static unsigned int mfile_add_tail(char *path);
+static unsigned int mfile_add_tail(char *path, unsigned int size);
 static unsigned int mfile_clean_all();
 static int mfile_is_regged(char *fname);
 static int mfile_get_count();
+static uint64_t mfile_get_total_size();
 struct filetype_handler fileman_filetypes[MAX_FILETYPE_HANDLERS];
 
 /**********************************
@@ -702,7 +705,7 @@ static MENU_SELECT_FUNC(CopyFile)
 {
 MFILE_SEM (
     if (!mfile_root->next) /* nothing selected, operate on current file */
-        mfile_add_tail(gPath);
+        mfile_add_tail(gPath, gFileSize);
 
     op_mode = FILE_OP_COPY;
     BrowseUp();
@@ -713,7 +716,7 @@ static MENU_SELECT_FUNC(MoveFile)
 {
 MFILE_SEM (
     if (!mfile_root->next) /* nothing selected, operate on current file */
-        mfile_add_tail(gPath);
+        mfile_add_tail(gPath, gFileSize);
 
     op_mode = FILE_OP_MOVE;
     BrowseUp();
@@ -812,7 +815,7 @@ static MENU_SELECT_FUNC(delete_file)
 MFILE_SEM (
 
     if (!mfile_root->next) /* nothing selected, operate on current file */
-        mfile_add_tail(gPath);
+        mfile_add_tail(gPath, gFileSize);
 
     if (!delete_confirm_flag)
     {
@@ -888,7 +891,7 @@ mfile_find_remove(char *path)
 }
 
 static unsigned int 
-mfile_add_tail(char *path)
+mfile_add_tail(char *path, unsigned int size)
 {
     FILES_LIST *newmf;
     FILES_LIST *mf = mfile_root;
@@ -898,6 +901,7 @@ mfile_add_tail(char *path)
     newmf = malloc(sizeof(FILES_LIST));
     memset(newmf, 0, sizeof(FILES_LIST));
     strcpy(newmf->name, path);
+    newmf->size = size;
     newmf->next = NULL;
     mf->next = newmf;
 
@@ -927,6 +931,15 @@ static int mfile_get_count()
         count++;
 
     return count;
+}
+
+static uint64_t mfile_get_total_size()
+{
+    uint64_t size = 0;
+    for (FILES_LIST *mf = mfile_root->next; mf; mf = mf->next)
+        size += mf->size;
+
+    return size;
 }
 
 static int path_strip_last_item(char *dst, int maxlen, char *src)
@@ -984,7 +997,7 @@ static MENU_SELECT_FUNC(select_multi_first)
 MFILE_SEM (
     //Find already registerd entry (toggle reg/rem)
     if(mfile_find_remove(gPath) == 0)
-        mfile_add_tail(gPath);
+        mfile_add_tail(gPath, gFileSize);
 
     if(mfile_root->next == NULL)
         op_mode = FILE_OP_NONE;
@@ -1003,7 +1016,7 @@ MFILE_SEM (
     snprintf(filename, sizeof(filename), "%s%s", gPath, fe->name);
 
     if (mfile_find_remove(filename) == 0)
-        mfile_add_tail(filename);
+        mfile_add_tail(filename, fe->size);
 
     if (mfile_root->next == NULL)
         op_mode = FILE_OP_NONE;
@@ -1032,7 +1045,7 @@ MFILE_SEM (
                 char path[FIO_MAX_PATH_LENGTH];
                 snprintf(path, sizeof(path), "%s%s", gPath, fe->name);
                 mfile_find_remove(path);
-                mfile_add_tail(path);
+                mfile_add_tail(path, fe->size);
             }
         }
     }
@@ -1053,6 +1066,7 @@ static MENU_SELECT_FUNC(file_menu)
     int timestamp = fe->timestamp;
 
     STR_APPEND(gPath, "%s", name);
+    gFileSize = size;
 
     clear_file_menu();
     /* at this point, fe was freed and is no longer valid */
@@ -1168,6 +1182,10 @@ static MENU_SELECT_FUNC(select_file)
 
 static MENU_UPDATE_FUNC(update_status)
 {
+    /* help and status are only displayed for the selected entry */
+    if (!entry->selected)
+        return;
+
     if (!entry->help)
         MENU_SET_HELP(gPath);
 
@@ -1199,6 +1217,7 @@ static MENU_UPDATE_FUNC(update_status)
                 int dirs = mfile_get_dir_count();
                 if (dirs > 1)
                     STR_APPEND(msg, " from %d folders", dirs);
+                STR_APPEND(msg, ", %s", format_memory_size(mfile_get_total_size()));
             }
             
             MENU_SET_WARNING(MENU_WARN_INFO, "%s", msg);

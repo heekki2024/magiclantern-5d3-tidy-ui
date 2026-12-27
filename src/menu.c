@@ -40,6 +40,10 @@
 #include "lvinfo.h"
 #include "powersave.h"
 
+#ifndef FEATURE_TIDY_MENU
+#undef FEATURE_TIDY_FILE_MAN /* the file list is drawn as part of the tidy menu */
+#endif
+
 #define CONFIG_MENU_ICONS
 //~ #define CONFIG_MENU_DIM_HACKS
 #undef SUBMENU_DEBUG_JUNKIE
@@ -52,11 +56,17 @@
 #endif
 
 //~ #define MENU_KEYHELP_Y_POS (menu_lv_transparent_mode ? 425 : 430)
+#ifdef FEATURE_TIDY_MENU
+#define MENU_HELP_Y_POS 424
+#define MENU_HELP_Y_POS_2 452
+#define MENU_WARNING_Y_POS (menu_lv_transparent_mode ? 425 : 452)
+#define MENU_BG_COLOR_HEADER_FOOTER (menu_lv_transparent_mode ? 42 : COLOR_BLACK)
+#else
 #define MENU_HELP_Y_POS 435
 #define MENU_HELP_Y_POS_2 458
 #define MENU_WARNING_Y_POS (menu_lv_transparent_mode ? 425 : 458)
-
 #define MENU_BG_COLOR_HEADER_FOOTER 42
+#endif
 
 extern int bmp_color_scheme;
 #define MENU_BAR_COLOR (bmp_color_scheme ? COLOR_LIGHT_BLUE : COLOR_BLUE)
@@ -107,6 +117,32 @@ static struct semaphore * menu_redraw_sem;
 static int menu_damage;
 static int menu_shown = false;
 static int menu_lv_transparent_mode; // for ISO, kelvin...
+
+#if defined(FEATURE_TIDY_MENU) || defined(FEATURE_TIDY_LV_MENU)
+#define TIDY_ACCENT COLOR_YELLOW
+#define TIDY_LINE_COLOR 44
+#endif
+
+#ifdef FEATURE_TIDY_LV_MENU
+/* Transparent menu (over LiveView): the selected item is shown on a black strip, right under the top info bar */
+#define TIDY_LV_MENU (menu_lv_transparent_mode)
+#else
+#define TIDY_LV_MENU 0
+#endif
+
+#ifdef FEATURE_TIDY_MENU
+/* Tidy menu: black background, taller rows, right-aligned values, one accent color.
+ * Drawing only; for the transparent menu (over LiveView), see TIDY_LV_MENU. */
+#define TIDY_MENU (!menu_lv_transparent_mode)
+#define TIDY_X 20               /* left margin */
+#define TIDY_X_CUSTOMIZE 48     /* same, with room for the markers */
+#define TIDY_VALUE_MARGIN 44    /* values end here (from the right edge); submenu marks go after them */
+#define TIDY_LIST_Y 53
+#define TIDY_LIST_H 364
+#define TIDY_ROW_H 52           /* preferred row height; smaller if that avoids scrolling */
+#else
+#define TIDY_MENU 0
+#endif
 static int config_dirty = 0;
 
 static int menu_flags_save_dirty = 0;
@@ -2356,6 +2392,14 @@ static void pickbox_draw(struct menu_entry * entry, int x0, int y0)
     for (int i = lo; i <= hi; i++)
     {
         int y = y0 + (i-lo) * 32;
+#ifdef FEATURE_TIDY_MENU
+        if (TIDY_MENU)
+        {
+            if (i == sel) bmp_fill(TIDY_ACCENT, x0-16, y, w, 32);
+            bmp_printf(FONT(FONT_LARGE, i == sel ? COLOR_BLACK : COLOR_WHITE, NO_BG_ERASE), x0, y, "%s", pickbox_string(entry, i));
+            continue;
+        }
+#endif
         if (i == sel)
             selection_bar_backend(MENU_BAR_COLOR, 45, x0-16, y, w, 32);
         bmp_printf(fnt, x0, y, pickbox_string(entry, i));
@@ -2381,6 +2425,15 @@ static void menu_clean_footer()
 {
     int h = 50;
     if (is_menu_active("Help")) h = font_med.height * 3 + 2;
+#ifdef FEATURE_TIDY_MENU
+    if (TIDY_MENU)
+    {
+        h = (is_menu_active("Help") && !SUBMENU_OR_EDIT) ? h + 4 : 480 - TIDY_LIST_Y - TIDY_LIST_H;
+        bmp_fill(COLOR_BLACK, 0, 480-h, 720, h);
+        bmp_fill(TIDY_LINE_COLOR, 0, 480-h, 720, 1);
+        return;
+    }
+#endif
     int bgu = MENU_BG_COLOR_HEADER_FOOTER;
     bmp_fill(bgu, 0, 480-h, 720, h);
 }
@@ -2662,7 +2715,7 @@ entry_default_display_info(
 
 static inline int get_customize_color()
 {
-    return COLOR_DARK_ORANGE_MOD;
+    return TIDY_MENU ? COLOR_ORANGE : COLOR_DARK_ORANGE_MOD;
 }
 
 static void display_customize_marker(struct menu_entry * entry, int x, int y)
@@ -2681,6 +2734,9 @@ static void print_help_line(int color, int x, int y, char* msg)
     int fnt = FONT(FONT_MED, color, MENU_BG_COLOR_HEADER_FOOTER);
     int len = bmp_string_width(fnt, msg);
     
+    /* wide left margin, unless the text needs the space */
+    if (TIDY_MENU && x == 10 && len <= 680) x = 20;
+    
     if (len > 720 - 2*x)
     {
         /* squeeze long lines (if the help text is just a bit too long) */
@@ -2694,6 +2750,734 @@ static void print_help_line(int color, int x, int y, char* msg)
     );
 }
 
+#if defined(FEATURE_TIDY_MENU) || defined(FEATURE_TIDY_LV_MENU)
+/* horizontal line of the given length, w pixels, drawn with a round brush of radius r.
+ * (w = 0: just a dot; fill_circle looks like a polygon at this size) */
+static void tidy_round(int x, int y, int r, int w, int color)
+{
+    int dx = r;
+    for (int dy = 0; dy <= r; dy++)
+    {
+        while (dx * dx + dy * dy > r * r + r) dx--;
+        bmp_fill(color, x - dx, y - dy, w + 2 * dx + 1, 1);
+        bmp_fill(color, x - dx, y + dy, w + 2 * dx + 1, 1);
+    }
+}
+#endif
+
+static int menu_warning_color(struct menu_display_info * info)
+{
+    return
+        info->warning_level == MENU_WARN_INFO ? COLOR_GREEN1 : 
+        info->warning_level == MENU_WARN_ADVICE ? COLOR_YELLOW : 
+        info->warning_level == MENU_WARN_NOT_WORKING ? COLOR_ORANGE : COLOR_WHITE;
+}
+
+/* help and warning lines for the selected entry (bottom of the screen) */
+static void entry_print_help(struct menu_entry * entry, struct menu_display_info * info)
+{
+    /* the version info goes there */
+    if (TIDY_MENU && is_menu_active("Help") && !SUBMENU_OR_EDIT)
+        return;
+
+    // display help
+    if (entry->selected && !menu_lv_transparent_mode)
+    {
+        char help1_buf[MENU_MAX_HELP_LEN];
+        char help2_buf[MENU_MAX_HELP_LEN];
+        int help_color = 70;
+        
+        /* overriden help will go in first free slot */
+        char* help1 = (char*)entry->help;
+        if (entry->help)
+        {
+            /* if there are multiple help lines, pick the one that matches current choice */
+            help1 = menu_help_get_line(entry->help, SELECTED_INDEX(entry), help1_buf);
+        }
+        else
+        {
+            /* no help1? put overriden help (via MENU_SET_HELP) here */
+            help1 = info->help;
+        }
+
+        if (help1)
+        {
+            print_help_line(help_color, 10, MENU_HELP_Y_POS, help1);
+        }
+
+        char* help2 = 0;
+        if (help1 != info->help)
+        {
+            /* help1 already used for something else?
+             * put overriden help (via MENU_SET_HELP) here */
+            help2 = info->help;
+        }
+        else if (entry->help2)
+        {
+            /* pick help line according to selected choice */
+            help2 = menu_help_get_line(entry->help2, SELECTED_INDEX(entry), help2_buf);
+        }
+        
+        if (!help2 || !help2[0]) // default help just list the choices
+        {
+            int num = NUM_CHOICES(entry);
+            if (num > 2 && num < 10)
+            {
+                help2_buf[0] = 0;
+                for (int i = entry->min; i <= entry->max; i++)
+                {
+                    int len = bmp_string_width(FONT_MED, help2_buf);
+                    if (len > 700) break;
+                    STR_APPEND(help2_buf, "%s%s", pickbox_string(entry, i), i < entry->max ? " / " : ".");
+                }
+                help_color = 50;
+                help2 = help2_buf;
+            }
+        }
+
+        /* only show the second help line if there are no audio meters */
+        if (help2 && !audio_meters_are_drawn())
+        {
+            print_help_line(help_color, 10, MENU_HELP_Y_POS_2, help2);
+        }
+    }
+
+    // if there's a warning message set, display it
+    if (entry->selected && info->warning[0])
+    {
+        int warn_color = menu_warning_color(info);
+        
+        int warn_y = audio_meters_are_drawn() ? MENU_HELP_Y_POS : MENU_WARNING_Y_POS;
+        
+        bmp_fill(MENU_BG_COLOR_HEADER_FOOTER, 10, warn_y, 720, font_med.height);
+#ifdef FEATURE_TIDY_MENU
+        if (TIDY_MENU && bmp_string_width(FONT_MED, info->warning) <= 670)
+        {
+            /* colored dot + white text */
+            tidy_round(26, warn_y + 11, 5, 0, warn_color);
+            bmp_printf(FONT(FONT_MED, COLOR_WHITE, NO_BG_ERASE), 40, warn_y, "%s", info->warning);
+            return;
+        }
+#endif
+        print_help_line(warn_color, 10, warn_y, info->warning);
+    }
+}
+
+#if defined(FEATURE_TIDY_MENU) || defined(FEATURE_TIDY_LV_MENU)
+
+/* 48x23, centered vertically at y */
+static void tidy_switch(int x, int y, int enabled, int color_on, int selected)
+{
+    x += 11;
+    if (enabled)
+    {
+        tidy_round(x, y, 11, 25, color_on);
+        tidy_round(x + 25, y, 8, 0, COLOR_BLACK);
+    }
+    else if (selected)
+    {
+        /* outline only, so it can't be confused with "on" after highlighting */
+        tidy_round(x, y, 11, 25, COLOR_WHITE);
+        tidy_round(x, y, 9, 25, COLOR_BLACK);
+        tidy_round(x, y, 6, 0, COLOR_WHITE);
+    }
+    else
+    {
+        tidy_round(x, y, 11, 25, COLOR_GRAY(28));
+        tidy_round(x, y, 8, 0, COLOR_GRAY(70));
+    }
+}
+
+static int tidy_is_switch(struct menu_entry * entry, struct menu_display_info * info)
+{
+    return
+        (entry->icon_type == IT_BOOL || entry->icon_type == IT_BOOL_NEG) && !edit_mode &&
+        (streq(info->value, "ON") || streq(info->value, "OFF"));
+}
+
+static int tidy_value_color(struct menu_display_info * info)
+{
+    int grayed = (info->warning_level == MENU_WARN_NOT_WORKING);
+    return
+        info->icon == MNI_RECORD || info->icon == MNI_DISABLE ? COLOR_RED :
+        info->icon == MNI_ORANGE_CIRCLE ? COLOR_ORANGE :
+        grayed         ? COLOR_GRAY(45) :
+        info->enabled  ? TIDY_ACCENT    : COLOR_GRAY(55);
+}
+
+/* caret for editing digit by digit */
+static void tidy_caret(struct menu_display_info * info, int font, int x_val, int value_width, int yc)
+{
+    int len = strlen(info->value);
+    int char_width = fontspec_font(font)->width;
+    int y_caret = yc + fontspec_font(font)->height / 2 - 4;
+    if (caret_position >= len)
+    {
+        bmp_fill(COLOR_WHITE, x_val - char_width * (caret_position - len + 1), y_caret, char_width, 2);
+    }
+    else
+    {
+        int w1 = bmp_string_width(font, info->value + len - caret_position);
+        int w2 = bmp_string_width(font, info->value + len - caret_position - 1);
+        bmp_fill(COLOR_WHITE, x_val + value_width - w2, y_caret, w2 - w1, 2);
+    }
+}
+
+#endif
+
+#ifdef FEATURE_TIDY_LV_MENU
+
+/* where are we between min and max? same as the round icon from the classic menu (-1 = not a range, or turned off) */
+static int tidy_range_percent(struct menu_entry * entry, struct menu_display_info * info)
+{
+    if (info->icon == MNI_PERCENT || info->icon == MNI_PERCENT_ALLOW_OFF)
+        return COERCE(info->icon_arg, 0, 100);
+
+    if (info->icon || entry->max <= entry->min)
+        return -1;
+
+    switch (entry->icon_type)
+    {
+        case IT_PERCENT_OFF:
+            if (!info->enabled) return -1;
+            /* fall through */
+        case IT_PERCENT:
+            return COERCE(SELECTED_INDEX(entry) * 100 / (NUM_CHOICES(entry) - 1), 0, 100);
+
+        case IT_PERCENT_LOG_OFF:
+            if (!info->enabled) return -1;
+            /* fall through */
+        case IT_PERCENT_LOG:
+            return COERCE(log_percent(entry), 0, 100);
+
+        default:
+            return -1;
+    }
+}
+
+/* same role as entry_print, for the transparent menu.
+ * There is no background, so it hides as little as possible from the image;
+ * a thin black outline keeps the text readable on bright images. */
+static void
+entry_print_tidy_lv(
+    struct menu * menu,
+    struct menu_entry * entry,
+    struct menu_display_info * info
+)
+{
+    static const uint32_t fonts[] = { FONT_LARGE, FONT_MED_LARGE, FONT_MED };
+
+    const int h = 48;
+    const int x_name = 64;
+    const int x_end = 700;
+    int y = get_ml_topbar_pos() + 35;   /* the top info bar will be drawn above */
+    int yc = y + h / 2 - 1;
+
+    /* brighter grays than in the main menu, because the text is right over the image */
+    int name_color = (info->warning_level == MENU_WARN_NOT_WORKING) ? COLOR_GRAY(65) : COLOR_WHITE;
+    int value_color = tidy_value_color(info);
+    if (value_color == COLOR_GRAY(45) || value_color == COLOR_GRAY(55)) value_color = COLOR_GRAY(75);
+    int is_switch = tidy_is_switch(entry, info);
+
+    char pos[MENU_MAX_NAME_LEN + 16];
+    pos[0] = 0;
+    if (submenu_level) snprintf(pos, sizeof(pos), "%s ", menu->name);
+    STR_APPEND(pos, "%d/%d", get_menu_selected_pos(menu), get_menu_visible_count(menu));
+
+    int name_end = x_name + bmp_string_width(FONT_LARGE, info->name);
+    int pos_width = bmp_string_width(FONT_MED, pos) + 14;
+    int rinfo_width = info->rinfo[0] ? bmp_string_width(FONT_MED, info->rinfo) + 16 : 0;
+    int value_width = 0;
+    int name_font = FONT_LARGE;
+    int f = 0;
+
+    while (1)
+    {
+        value_width = is_switch ? 48 : bmp_string_width(fonts[f], info->value);
+        if (name_end + pos_width + 16 + rinfo_width + value_width <= x_end) break;
+
+        /* not enough space: drop the position, then try smaller fonts, then drop the right-side info */
+        if (pos_width) pos_width = 0;
+        else if (f < COUNT(fonts) - 1) f++;
+        else if (rinfo_width) { rinfo_width = 0; f = 0; }
+        else { name_font = FONT_MED; break; }
+    }
+
+    int x_val = x_end - value_width;
+
+    struct menu * tab = get_selected_toplevel_menu();
+    bfnt_draw_char(tab->icon ? tab->icon : tab->name[0], 14, y + 3, TIDY_ACCENT, NO_BG_ERASE);
+
+    /* a small name may still be too long: cut it before the value */
+    char name[MENU_MAX_NAME_LEN];
+    snprintf(name, sizeof(name), "%s", info->name);
+    if (name_font == FONT_MED)
+    {
+        int max_len = bmp_strlen_clipped(FONT_MED, name, MAX(x_val - 16 - x_name, 0));
+        name[COERCE(max_len, 0, (int)sizeof(name) - 1)] = 0;
+    }
+    bmp_printf(SHADOW_FONT(FONT(name_font, name_color, COLOR_BLACK)), x_name, yc - fontspec_font(name_font)->height / 2, "%s", name);
+
+    if (pos_width)
+        bmp_printf(SHADOW_FONT(FONT(FONT_MED, COLOR_GRAY(80), COLOR_BLACK)), name_end + 14, yc - font_large.height / 2 + 7, "%s", pos);
+
+    if (is_switch)
+        tidy_switch(x_val, yc + 1, streq(info->value, "ON"), value_color, 0);
+    else
+        bmp_printf(SHADOW_FONT(FONT(fonts[f], value_color, COLOR_BLACK)), x_val, yc - fontspec_font(fonts[f])->height / 2, "%s", info->value);
+
+    if (rinfo_width)
+        bmp_printf(SHADOW_FONT(FONT(FONT_MED, COLOR_GRAY(80), COLOR_BLACK)), x_val - rinfo_width, yc - font_large.height / 2 + 7, "%s", info->rinfo);
+
+    if (editing_with_caret(entry))
+        tidy_caret(info, fonts[f], x_val, value_width, yc);
+
+    int percent = tidy_range_percent(entry, info);
+    if (percent >= 0)
+    {
+        int w = 720 * percent / 100;
+        bmp_fill(TIDY_ACCENT, 0, y + h - 3, w, 3);
+        bmp_fill(COLOR_BG, w, y + h - 3, 720 - w, 3);
+    }
+
+    if (info->warning[0])
+    {
+        int fnt = SHADOW_FONT(FONT(FONT_MED, COLOR_WHITE, COLOR_BLACK));
+        int w = x_end - x_name;
+        if (bmp_string_width(FONT_MED, info->warning) > w)
+        {
+            /* squeeze long lines */
+            fnt |= FONT_ALIGN_JUSTIFIED | FONT_TEXT_WIDTH(w);
+        }
+        tidy_round(29, y + h + 13, 5, 0, menu_warning_color(info));
+        bmp_printf(fnt, x_name, y + h + 2, "%s", info->warning);
+    }
+}
+
+#endif /* FEATURE_TIDY_LV_MENU */
+
+#ifdef FEATURE_TIDY_MENU
+
+static void tidy_chevron(int x, int y, int color)
+{
+    for (int i = 0; i < 3; i++)
+    {
+        draw_line(x + i, y - 8, x + i + 8, y, color);
+        draw_line(x + i, y + 8, x + i + 8, y, color);
+    }
+}
+
+static void tidy_play(int x, int y, int color)
+{
+    for (int i = -8; i <= 8; i++)
+        draw_line(x, y + i, x + 12, y, color);
+}
+
+/* highlight a finished row: black becomes the bar color, everything else becomes black.
+ * This also covers whatever the entry has drawn by itself. */
+static void FAST tidy_highlight(int color, int x0, int y0, int w, int h)
+{
+    uint8_t* B = bmp_vram();
+    for (int y = y0; y < y0 + h; y++)
+    {
+        uint8_t* row = &B[BM(x0,y)];
+        for (int x = 0; x < w; x++)
+            row[x] = (row[x] == COLOR_BLACK) ? color : COLOR_BLACK;
+    }
+}
+
+/* same role as entry_print, for the tidy style */
+static void
+entry_print_tidy(
+    int x,
+    int y,
+    int w,
+    int h,
+    struct menu_entry * entry,
+    struct menu_display_info * info
+)
+{
+    static const uint32_t fonts[] = { FONT_LARGE, FONT_MED_LARGE, FONT_MED };
+
+    int selected = entry->selected;
+    int grayed = (info->warning_level == MENU_WARN_NOT_WORKING);
+    int name_color = grayed ? COLOR_GRAY(45) : COLOR_WHITE;
+    int value_color = tidy_value_color(info);
+
+    int yc = y + h / 2;                                 /* middle of the row */
+    int ym = yc - 2;                                    /* middle of the letters, for the graphics */
+    int yt = y + (h - (int)font_large.height) / 2;      /* top of the (large) text */
+    int x_end = 720 - TIDY_VALUE_MARGIN;
+
+    /* My Menu, Modified: show where the entry is coming from */
+    int name_font = FONT_LARGE;
+    int x_name = x;
+    char name[2 * MENU_MAX_NAME_LEN + 4];
+    snprintf(name, sizeof(name), "%s", info->name);
+
+    int not_at_home = !entry->parent_menu->selected && !submenu_level;
+    if (not_at_home)
+        info->rinfo[0] = 0;
+
+    if (not_at_home && IS_SUBMENU(entry->parent_menu) && !edit_mode)
+    {
+        name_font = FONT_MED_LARGE;
+        if (my_menu->selected)
+            snprintf(name, sizeof(name), "%s - %s", entry->parent_menu->name, info->name);
+        else
+            x_name += 28;
+    }
+
+    int name_end = x_name + bmp_string_width(name_font, name);
+
+    int is_switch = tidy_is_switch(entry, info);
+
+    /* Modules and Help are plain tables: the values stay in their own column */
+    int is_table = entry->parent_menu->no_name_lookup && !submenu_level;
+
+    /* use the largest font that fits; if even the smallest one does not, drop the right-side info */
+    int value_font = FONT_LARGE;
+    int value_width = 48;
+    int rinfo_width = info->rinfo[0] ? bmp_string_width(FONT_MED, info->rinfo) + 16 : 0;
+    if (!is_switch && !is_table)
+    {
+        for (int i = 0; ; i++)
+        {
+            if (i == COUNT(fonts))
+            {
+                if (!rinfo_width) break;
+                rinfo_width = 0;
+                i = 0;
+            }
+            value_font = fonts[i];
+            value_width = bmp_string_width(value_font, info->value);
+            if (name_end + 16 + rinfo_width + value_width <= x_end) break;
+        }
+    }
+    else if (name_end + 16 + rinfo_width + value_width > x_end)
+    {
+        rinfo_width = 0;
+    }
+
+    int x_val = is_table ? x + w : x_end - value_width;
+
+    /* still too long? show the value only */
+    if (is_table || x_val > name_end)
+        bmp_printf(FONT(name_font, name_color, NO_BG_ERASE), x_name, yc - fontspec_font(name_font)->height / 2, "%s", name);
+
+    if (is_switch)
+        tidy_switch(x_val, ym, streq(info->value, "ON"), value_color, selected);
+    else
+        bmp_printf(FONT(value_font, value_color, NO_BG_ERASE), x_val, yc - fontspec_font(value_font)->height / 2, "%s", info->value);
+
+    if (rinfo_width)
+        bmp_printf(FONT(FONT_MED, COLOR_GRAY(45), NO_BG_ERASE), x_val - rinfo_width, yt + 7, "%s", info->rinfo);
+
+    if (selected && editing_with_caret(entry))
+        tidy_caret(info, value_font, x_val, value_width, yc);
+
+    /* what happens if you open this item? */
+    int x_mark = x_end + 14;
+    if (entry->icon_type == IT_SUBMENU)                 /* submenu, opens with SET */
+        tidy_chevron(x_mark, ym, COLOR_GRAY(55));
+    else if (entry->children && !SUBMENU_OR_EDIT)       /* submenu, opens with Q */
+    {
+        if (selected)
+            bfnt_draw_char(ICON_ML_Q_FORWARD, x_end + 2, yc - 22, COLOR_WHITE, NO_BG_ERASE);
+        else
+            tidy_chevron(x_mark, ym, COLOR_GRAY(35));
+    }
+    else if (entry->icon_type == IT_ACTION && !is_table)
+        tidy_play(x_mark, ym, grayed ? COLOR_GRAY(35) : COLOR_WHITE);
+    else if (info->icon == MNI_ON && !info->value[0])   /* the icon is the only sign that it's enabled (e.g. selected files) */
+        tidy_round(x_mark + 4, ym, 6, 0, TIDY_ACCENT);
+
+    if (customize_mode)
+        display_customize_marker(entry, x - 44, yc - 17);
+
+    if (selected)
+    {
+        int has_pickbox = edit_mode && CAN_HAVE_PICKBOX(entry);
+        if (has_pickbox) bmp_fill(COLOR_BLACK, x + w - 16, y, 720 - (x + w - 16), h);
+
+        tidy_highlight(
+            customize_mode ? get_customize_color() : TIDY_ACCENT,
+            0, y, has_pickbox ? x + w - 16 : 720, h
+        );
+
+        if (has_pickbox) pickbox_draw(entry, x + w, yt);
+    }
+    else if (h >= 40)
+    {
+        bmp_fill(TIDY_LINE_COLOR, TIDY_X, y + h - 1, 720 - 2 * TIDY_X, 1);
+    }
+
+    entry_print_help(entry, info);
+}
+
+#ifdef FEATURE_TIDY_FILE_MAN
+
+static int tidy_is_file_list(struct menu * menu)
+{
+    return IS_SUBMENU(menu) && !customize_mode && streq(menu->name, "File Manager");
+}
+
+/* title: current folder; returns 1 if we are browsing it, 0 if we are choosing what to do with a file */
+static int tidy_file_title(struct menu_entry * entry, struct menu_display_info * info)
+{
+    /* the file manager gives the full path as help text, unless the entry has its own help */
+    static char last_path[MENU_MAX_HELP_LEN];
+    if (!entry->help) snprintf(last_path, sizeof(last_path), "%s", info->help);
+
+    char path[MENU_MAX_HELP_LEN];
+    snprintf(path, sizeof(path), "%s", last_path);
+    
+    /* A:/DCIM/100EOS5D/ or A:/DCIM/100EOS5D/FILE.EXT => A:/DCIM and 100EOS5D */
+    int browsing = 1;
+    char * folder = 0;
+    for (int i = strlen(path) - 1, slashes = 0; i >= 0; i--)
+    {
+        if (path[i] != '/') { if (!slashes) browsing = 0; continue; }
+        path[i] = 0;
+        if (slashes++) { folder = path + i + 1; break; }
+    }
+
+    int is_cf = (path[0] == 'A');
+    const char * card = is_cf ? "CF" : "SD";
+    const int title_font = FONT(FONT_LARGE, COLOR_WHITE, NO_BG_ERASE);
+    
+    if (!path[0])
+    {
+        bmp_printf(title_font, TIDY_X, 10, "File Manager");
+    }
+    else if (!folder)
+    {
+        bmp_printf(title_font, TIDY_X, 10, "%s card", card);
+    }
+    else
+    {
+        int x = TIDY_X + bmp_printf(title_font, TIDY_X, 10, "%s", folder) + 16;
+        char parent[MENU_MAX_HELP_LEN + 8];
+        snprintf(parent, sizeof(parent), "%s: %s/", card, strlen(path) > 2 ? path + 2 : "");
+        int max_len = bmp_strlen_clipped(FONT_MED, parent, MAX(670 - x, 0));
+        parent[MIN(max_len, (int)sizeof(parent) - 1)] = 0;
+        bmp_printf(FONT(FONT_MED, COLOR_GRAY(45), NO_BG_ERASE), x, 17, "%s", parent);
+    }
+    return browsing;
+}
+
+/* split "2026.12.27  14:32    1.2GB"; the year is only shown for older files */
+static void tidy_file_info(const char * rinfo, char * date, char * size, int maxlen)
+{
+    static int this_year = 0;
+    static int aux = INT_MIN;
+    if (should_run_polling_action(60000, &aux))
+    {
+        struct tm now;
+        LoadCalendarFromRTC(&now);
+        this_year = now.tm_year + 1900;
+    }
+
+    char words[3][16];
+    memset(words, 0, sizeof(words));
+    for (int i = 0; i < 3; i++)
+    {
+        while (*rinfo == ' ') rinfo++;
+        for (int k = 0; *rinfo && *rinfo != ' '; rinfo++)
+            if (k < (int)sizeof(words[i]) - 1) words[i][k++] = *rinfo;
+    }
+
+    char * day = words[0];
+    if (day[4] == '.')
+    {
+        if (atoi(day) == this_year) day += 5;                       /* YYYY.MM.DD */
+    }
+    else if (day[2] == '/' && day[5] == '/')
+    {
+        if (atoi(day + 6) == this_year) day[5] = 0;                 /* MM/DD/YYYY or DD/MM/YYYY */
+    }
+    snprintf(date, maxlen, "%s %s", day, words[1]);
+    snprintf(size, maxlen, "%s", words[2]);
+}
+
+/* bmp_printf without formatting (faster) */
+static void tidy_puts(uint32_t fontspec, int x, int y, const char * msg)
+{
+    bmp_puts(fontspec, &x, &y, msg);
+}
+
+static void tidy_check(int x, int y)
+{
+    tidy_round(x, y - 1, 11, 0, TIDY_ACCENT);
+    for (int i = 0; i < 4; i++) bmp_fill(COLOR_BLACK, x - 6 + i, y - 1 + i, 2, 3);
+    for (int i = 0; i < 8; i++) bmp_fill(COLOR_BLACK, x - 2 + i, y + 3 - i, 2, 3);
+}
+
+static void tidy_folder(int x, int y)
+{
+    bmp_fill(TIDY_ACCENT, x, y - 10, 10, 3);
+    bmp_fill(TIDY_ACCENT, x, y - 7, 26, 16);
+}
+
+/* small box with the file extension; brighter for videos */
+static void tidy_file_type(int x, int y, const char * name)
+{
+    const char * ext = 0;
+    for (const char * p = name; *p; p++)
+        if (*p == '.') ext = p + 1;
+    if (!ext || !*ext) return;
+
+    int is_video =
+        streq(ext, "MOV") || streq(ext, "MLV") || streq(ext, "RAW") || 
+        (ext[0] == 'M' && isdigit(ext[1]));                         /* MLV chunks */
+    int color = COLOR_GRAY(is_video ? 48 : 30);
+    char msg[5];
+    int len = 0;
+    while (len < 4 && ext[len]) { msg[len] = ext[len]; len++; }
+    msg[len] = 0;
+    bmp_fill(color, x + 1, y - 10, 36, 19);
+    bmp_fill(color, x, y - 9, 38, 17);
+    tidy_puts(FONT(FONT_SMALL, COLOR_BLACK, NO_BG_ERASE), x + 19 - bmp_string_width(FONT_SMALL, msg) / 2, y - 6, msg);
+}
+
+/* same role as entry_print_tidy, for the files and folders */
+static void
+entry_print_tidy_file(
+    int y,
+    int h,
+    struct menu_entry * entry,
+    struct menu_display_info * info
+)
+{
+    static const uint32_t fonts[] = { FONT_LARGE, FONT_MED_LARGE, FONT_MED };
+
+    const int x_name = 76;
+    const int x_end = 720 - TIDY_X;
+    const int x_date = 572;
+    int yc = y + h / 2;
+    int ym = yc - 1;
+
+    int is_dir = (info->icon == MNI_AUTO);
+    int is_file = (info->icon == MNI_ON || info->icon == MNI_OFF);
+    int is_marked = (info->icon == MNI_ON) || (!info->icon && entry->icon_type == IT_BOOL);
+
+    char name[MENU_MAX_NAME_LEN];
+    char date[MENU_MAX_RINFO_LEN] = "";
+    char right[MENU_MAX_RINFO_LEN] = "";
+    snprintf(name, sizeof(name), "%s", info->name);
+    int len = strlen(name);
+
+    /* left side */
+    if (is_marked)
+        tidy_check(38, ym);
+    else if (is_dir)
+        tidy_folder(26, ym);
+    else if (is_file)
+        tidy_file_type(TIDY_X, ym, name);
+    else
+        tidy_play(32, ym, COLOR_WHITE);
+
+    /* right side */
+    int right_font = FONT_MED_LARGE;
+    int right_color = COLOR_WHITE;
+    if (is_file)
+    {
+        tidy_file_info(info->rinfo, date, right, sizeof(right));
+    }
+    else
+    {
+        right_font = FONT_MED;
+        right_color = COLOR_GRAY(45);
+        if (is_dir && len == 3 && name[1] == ':')
+            snprintf(right, sizeof(right), "%s card", name[0] == 'A' ? "CF" : "SD");
+        else if (is_dir && len > 1 && name[len-1] == '/')
+            name[len-1] = 0;
+        else
+            snprintf(right, sizeof(right), "%s", info->rinfo);
+        
+        if (is_dir && !right[0])
+            tidy_chevron(x_end - 10, ym, COLOR_GRAY(55));
+    }
+
+    /* not enough space for the name? use a smaller font, then hide the date */
+    int date_start = x_date - bmp_string_width(FONT_MED, date);
+    int right_start = x_end - bmp_string_width(right_font, right);
+    int name_end = date[0] ? date_start - 16 : 0;
+    int name_end_max = right_start - 16;
+    if (!name_end) name_end = name_end_max;
+    int f = 0;
+    while (x_name + bmp_string_width(fonts[f], name) > name_end)
+    {
+        if (f < COUNT(fonts) - 1) f++;
+        else if (date[0]) { date[0] = 0; name_end = name_end_max; f = 0; }
+        else { name[MIN(bmp_strlen_clipped(fonts[f], name, name_end - x_name), len)] = 0; break; }
+    }
+
+    tidy_puts(FONT(fonts[f], COLOR_WHITE, NO_BG_ERASE), x_name, yc - fontspec_font(fonts[f])->height / 2, name);
+    tidy_puts(FONT(FONT_MED, COLOR_GRAY(45), NO_BG_ERASE), date_start, yc - 10, date);
+    tidy_puts(FONT(right_font, right_color, NO_BG_ERASE), right_start, yc - (right_font == FONT_MED ? 10 : 14), right);
+
+    if (entry->selected)
+    {
+        tidy_highlight(TIDY_ACCENT, 0, y, 720, h);
+
+        int browsing = tidy_file_title(entry, info);
+
+        /* the path is already in the title */
+        info->help[0] = 0;
+        entry_print_help(entry, info);
+
+        if (browsing && (is_dir || is_file) && bmp_string_width(FONT_MED, info->warning) < 380)
+        {
+            bmp_printf(
+                FONT(FONT_MED, COLOR_GRAY(50), COLOR_BLACK) | FONT_ALIGN_RIGHT, x_end, MENU_WARNING_Y_POS,
+                is_dir ? "SET: open" : "SET: menu, PLAY: select"
+            );
+        }
+    }
+    else if (h >= 40)
+    {
+        bmp_fill(TIDY_LINE_COLOR, TIDY_X, y + h - 1, 720 - 2 * TIDY_X, 1);
+    }
+}
+
+#endif /* FEATURE_TIDY_FILE_MAN */
+
+static int menu_has_hidden_items(struct menu * menu)
+{
+    for (struct menu_entry * entry = menu->children; entry; entry = entry->next)
+        if (HAS_HIDDEN_FLAG(entry) && !streq(entry->name, "(empty)"))
+            return 1;
+    return 0;
+}
+
+/* choose the row height; if the list doesn't fit, also reduce num_visible (so it will scroll) */
+static int tidy_row_height(struct menu * menu, int * num_visible)
+{
+    int in_submenu = IS_SUBMENU(menu);
+    int avail = TIDY_LIST_H;
+    if (!in_submenu && is_menu_active("Help")) avail -= 14;
+    if (!in_submenu && is_menu_active("Focus")) avail -= 70;
+    if (menu_has_hidden_items(menu) || (!in_submenu && get_config_preset_name())) avail -= font_med.height + 1;
+
+    /* entries with a fixed-size submenu usually draw something under their rows, so keep the classic height there */
+    int max_height = menu->submenu_height ? (int)font_large.height + 2 : TIDY_ROW_H;
+    int min_height = in_submenu ? 30 : 42;
+    
+    if (*num_visible * min_height > avail)
+    {
+        *num_visible = avail / (in_submenu ? (int)font_large.height + 1 : TIDY_ROW_H);
+        max_height = avail;
+    }
+    else /* we can fit everything */
+    {
+        menu->scroll_pos = 0;
+    }
+    return MIN(max_height, avail / MAX(*num_visible, 1));
+}
+
+#endif /* FEATURE_TIDY_MENU */
+
 static void
 entry_print(
     int x,
@@ -2705,6 +3489,14 @@ entry_print(
     int in_submenu
 )
 {
+#ifdef FEATURE_TIDY_MENU
+    if (TIDY_MENU)
+    {
+        entry_print_tidy(x, y, w, h, entry, info);
+        return;
+    }
+#endif
+
     int w0 = w;
     
     int fnt = MENU_FONT;
@@ -2935,81 +3727,7 @@ skip_name:
         }
     }
 
-    // display help
-    if (entry->selected && !menu_lv_transparent_mode)
-    {
-        char help1_buf[MENU_MAX_HELP_LEN];
-        char help2_buf[MENU_MAX_HELP_LEN];
-        int help_color = 70;
-        
-        /* overriden help will go in first free slot */
-        char* help1 = (char*)entry->help;
-        if (entry->help)
-        {
-            /* if there are multiple help lines, pick the one that matches current choice */
-            help1 = menu_help_get_line(entry->help, SELECTED_INDEX(entry), help1_buf);
-        }
-        else
-        {
-            /* no help1? put overriden help (via MENU_SET_HELP) here */
-            help1 = info->help;
-        }
-
-        if (help1)
-        {
-            print_help_line(help_color, 10, MENU_HELP_Y_POS, help1);
-        }
-
-        char* help2 = 0;
-        if (help1 != info->help)
-        {
-            /* help1 already used for something else?
-             * put overriden help (via MENU_SET_HELP) here */
-            help2 = info->help;
-        }
-        else if (entry->help2)
-        {
-            /* pick help line according to selected choice */
-            help2 = menu_help_get_line(entry->help2, SELECTED_INDEX(entry), help2_buf);
-        }
-        
-        if (!help2 || !help2[0]) // default help just list the choices
-        {
-            int num = NUM_CHOICES(entry);
-            if (num > 2 && num < 10)
-            {
-                help2_buf[0] = 0;
-                for (int i = entry->min; i <= entry->max; i++)
-                {
-                    int len = bmp_string_width(FONT_MED, help2_buf);
-                    if (len > 700) break;
-                    STR_APPEND(help2_buf, "%s%s", pickbox_string(entry, i), i < entry->max ? " / " : ".");
-                }
-                help_color = 50;
-                help2 = help2_buf;
-            }
-        }
-
-        /* only show the second help line if there are no audio meters */
-        if (help2 && !audio_meters_are_drawn())
-        {
-            print_help_line(help_color, 10, MENU_HELP_Y_POS_2, help2);
-        }
-    }
-
-    // if there's a warning message set, display it
-    if (entry->selected && info->warning[0])
-    {
-        int warn_color = 
-            info->warning_level == MENU_WARN_INFO ? COLOR_GREEN1 : 
-            info->warning_level == MENU_WARN_ADVICE ? COLOR_YELLOW : 
-            info->warning_level == MENU_WARN_NOT_WORKING ? COLOR_ORANGE : COLOR_WHITE;
-        
-        int warn_y = audio_meters_are_drawn() ? MENU_HELP_Y_POS : MENU_WARNING_Y_POS;
-        
-        bmp_fill(MENU_BG_COLOR_HEADER_FOOTER, 10, warn_y, 720, font_med.height);
-        print_help_line(warn_color, 10, warn_y, info->warning);
-    }
+    entry_print_help(entry, info);
     
     /* from now on, we'll draw the icon only, which should be shifted */
     x += x_font_offset;
@@ -3043,7 +3761,7 @@ menu_post_display()
     {
         bmp_printf(
             SHADOW_FONT(FONT(FONT_MED, COLOR_GRAY(40), COLOR_BLACK)) | FONT_ALIGN_RIGHT,
-            715, 480-50-font_med.height+4,
+            715, TIDY_MENU ? MENU_HELP_Y_POS - 7 - font_med.height : 480-50-font_med.height+4,
             "%s", cfg_preset
         );
     }
@@ -3088,6 +3806,10 @@ menu_entry_process(
     int only_selected
 )
 {
+    // only the selected entry is displayed
+    if (TIDY_LV_MENU && !entry->selected)
+        return 1;
+
     // fill in default text, warning checks etc 
     static struct menu_display_info info;
     entry_default_display_info(entry, &info);
@@ -3095,6 +3817,10 @@ menu_entry_process(
     info.y = y;
     info.x_val = x + 20 * ABS(menu->split_pos);
     info.can_custom_draw = menu != my_menu && menu != mod_menu && !menu_lv_transparent_mode;
+    
+    /* entries drawing by themselves expect y to be the top of the text */
+    int y_text_offset = TIDY_MENU ? (h - (int)font_large.height) / 2 : 0;
+    info.y += y_text_offset;
     
     // display icon (only the first icon is drawn)
     icon_drawn = 0;
@@ -3124,7 +3850,30 @@ menu_entry_process(
         
         // print the menu on the screen
         if (info.custom_drawing == CUSTOM_DRAW_DISABLE)
-            entry_print(info.x, info.y, info.x_val - x, h, entry, &info, IS_SUBMENU(menu));
+        {
+            if (TIDY_MENU && info.y != y + y_text_offset)
+            {
+                /* moved by the update function (e.g. to make room for a graph): use a compact row */
+                y_text_offset = 0;
+                h = font_large.height;
+            }
+
+#ifdef FEATURE_TIDY_LV_MENU
+            if (TIDY_LV_MENU)
+            {
+                entry_print_tidy_lv(menu, entry, &info);
+                return 1;
+            }
+#endif
+#ifdef FEATURE_TIDY_FILE_MAN
+            if (TIDY_MENU && tidy_is_file_list(menu))
+            {
+                entry_print_tidy_file(info.y - y_text_offset, h, entry, &info);
+                return 1;
+            }
+#endif
+            entry_print(info.x, info.y - y_text_offset, info.x_val - x, h, entry, &info, IS_SUBMENU(menu));
+        }
     }
     return 1;
 }
@@ -3455,6 +4204,14 @@ menu_display(
     int natural_height = num_visible * font_large.height;
     int ideal_num_items = target_height / font_large.height;
 
+#ifdef FEATURE_TIDY_MENU
+    int tidy_height = 0;
+    if (TIDY_MENU)
+    {
+        tidy_height = tidy_row_height(menu, &num_visible);
+    }
+    else
+#endif
     /* if the menu items does not exceed max count by too much (e.g. 12 instead of 11),
      * prefer to squeeze them vertically in order to avoid scrolling. */
     
@@ -3497,7 +4254,7 @@ menu_display(
         entry = entry->next;
     }
 
-    if (scroll_pos > 0)
+    if (scroll_pos > 0 && !TIDY_MENU && !TIDY_LV_MENU)
     {
         for (int i = -13; i <= 13; i++)
             draw_line(360 - i, y + 8 - 12, 360, y - 12, MENU_BAR_COLOR);
@@ -3528,6 +4285,10 @@ menu_display(
                 }
             }
             
+#ifdef FEATURE_TIDY_MENU
+            if (tidy_height) local_spacing = tidy_height - font_large.height;
+#endif
+            
             // display current entry
             int ok = menu_entry_process(menu, entry, x, y, font_large.height + local_spacing, only_selected);
             
@@ -3550,7 +4311,7 @@ menu_display(
         entry = entry->next;
     }
 
-    if (more_entries)
+    if (more_entries && !TIDY_MENU && !TIDY_LV_MENU)
     {
         y += 10;
         for (int i = -13; i <= 13; i++)
@@ -3964,7 +4725,9 @@ show_hidden_items(struct menu * menu, int force_clear)
         }
         STR_APPEND(hidden_msg, customize_mode ? "." : " (Prefs->Customize).");
         
-        unsigned maxlen = bmp_strlen_clipped(FONT_MED, hidden_msg, 700);
+        char* cfg_preset = TIDY_MENU && !submenu_level ? get_config_preset_name() : 0;
+        int maxwidth = cfg_preset ? 670 - bmp_string_width(FONT_MED, cfg_preset) : 700;
+        unsigned maxlen = bmp_strlen_clipped(FONT_MED, hidden_msg, maxwidth);
         if (strlen(hidden_msg) > maxlen)
         {
             hidden_msg[maxlen-1] = hidden_msg[maxlen-2] = hidden_msg[maxlen-3] = '.';
@@ -3973,12 +4736,13 @@ show_hidden_items(struct menu * menu, int force_clear)
 
         int hidden_pos_y = 410;
         if (is_menu_active("Help")) hidden_pos_y -= font_med.height;
+        if (TIDY_MENU) hidden_pos_y = MENU_HELP_Y_POS - 7 - font_med.height - (is_menu_active("Help") && !submenu_level ? 14 : 0);
         if (hidden_count)
         {
-            bmp_fill(COLOR_BLACK, 0, hidden_pos_y, 720, 19);
+            if (!TIDY_MENU) bmp_fill(COLOR_BLACK, 0, hidden_pos_y, 720, 19);
             bmp_printf(
                 SHADOW_FONT(FONT(FONT_MED, customize_mode ? MENU_WARNING_COLOR : COLOR_ORANGE , MENU_BG_COLOR_HEADER_FOOTER)), 
-                 10, hidden_pos_y, 
+                 TIDY_MENU ? 20 : 10, hidden_pos_y, 
                  hidden_msg
             );
         }
@@ -3995,6 +4759,21 @@ show_vscroll(struct menu * parent){
     int max = get_menu_visible_count(parent);
 
     int menu_len = MENU_LEN;
+    
+#ifdef FEATURE_TIDY_MENU
+    if (TIDY_MENU)
+    {
+        menu_len = max;
+        tidy_row_height(parent, &menu_len);
+        if (max > menu_len)
+        {
+            int size = TIDY_LIST_H * menu_len / max;
+            bmp_fill(COLOR_BLACK, 712, TIDY_LIST_Y, 8, TIDY_LIST_H);
+            bmp_fill(TIDY_ACCENT, 715, TIDY_LIST_Y + (TIDY_LIST_H - size) * (pos-1) / (max-1), 3, size);
+        }
+        return;
+    }
+#endif
     
     if(max > menu_len + 1){
         int y_lo = 44;
@@ -4088,7 +4867,18 @@ void menus_display(
 
     if (customize_mode) fgs = get_customize_color();
 
-    bmp_fill(bgu, orig_x, y, 720, 42);
+    if (!TIDY_LV_MENU) bmp_fill(bgu, orig_x, y, 720, 42);
+
+#ifdef FEATURE_TIDY_MENU
+    if (TIDY_MENU)
+    {
+        x = 140;
+        icon_spacing = MIN(47, (720 - x) / num_tabs);
+        fgu = COLOR_GRAY(42);
+        fgs = customize_mode ? get_customize_color() : TIDY_ACCENT;
+        bmp_fill(TIDY_LINE_COLOR, 0, TIDY_LIST_Y - 1, 720, 1);
+    }
+#endif
     //~ bmp_fill(fgu, orig_x, y+42, 720, 2);
     
     for( ; menu ; menu = menu->next )
@@ -4100,6 +4890,22 @@ void menus_display(
         int fg = menu->selected ? fgs : fgu;
         int bg = menu->selected ? bgs : bgu;
         
+#ifdef FEATURE_TIDY_MENU
+        if (TIDY_MENU)
+        {
+            if (submenu) continue; /* submenus have their own title */
+
+            int icon_char = menu->icon ? menu->icon : menu->name[0];
+            bfnt_draw_char(icon_char, x + (icon_spacing - bfnt_char_get_width(icon_char)) / 2, y + 6, fg, NO_BG_ERASE);
+            if (menu->selected)
+            {
+                bmp_printf(FONT(FONT_LARGE, COLOR_WHITE, NO_BG_ERASE), TIDY_X, y + 10, "%s", menu->name);
+                bmp_fill(fg, x + 3, y + TIDY_LIST_Y - 4, icon_spacing - 6, 3);
+            }
+            x += icon_spacing;
+        }
+        else
+#endif
         if (!menu_lv_transparent_mode)
         {
             if (menu->selected)
@@ -4169,8 +4975,18 @@ void menus_display(
                 icon_spacing
             );
         }
+        else if( menu->selected && TIDY_LV_MENU)
+        {
+            /* the submenu entry will use the same place */
+            if (!submenu) menu_display(menu, orig_x, y, 0);
+        }
         else if( menu->selected)
         {
+#ifdef FEATURE_TIDY_MENU
+            if (TIDY_MENU)
+                menu_display(menu, customize_mode ? TIDY_X_CUSTOMIZE : TIDY_X, TIDY_LIST_Y, edit_mode ? 1 : 0);
+            else
+#endif
             menu_display(
                 menu,
                 orig_x + MENU_OFFSET,
@@ -4222,6 +5038,26 @@ submenu_display(struct menu *submenu)
 {
     if (!submenu)
         return;
+
+#ifdef FEATURE_TIDY_MENU
+    if (TIDY_MENU)
+    {
+#ifdef FEATURE_TIDY_FILE_MAN
+        if (!tidy_is_file_list(submenu)) /* see tidy_file_title */
+#endif
+        {
+            int xt = TIDY_X;
+            xt += bmp_printf(FONT(FONT_LARGE, COLOR_GRAY(50), NO_BG_ERASE), xt, 10, "%s", get_selected_toplevel_menu()->name);
+            tidy_chevron(xt + 11, 25, COLOR_GRAY(50));
+            bmp_printf(FONT(FONT_LARGE, COLOR_WHITE, NO_BG_ERASE), xt + 33, 10, "%s", submenu->name);
+        }
+        bfnt_draw_char(ICON_ML_Q_BACK, 678, 4, COLOR_WHITE, NO_BG_ERASE);
+
+        menu_display(submenu, customize_mode ? TIDY_X_CUSTOMIZE : TIDY_X, TIDY_LIST_Y, edit_mode ? 1 : 0);
+        show_hidden_items(submenu, 1);
+        return;
+    }
+#endif
 
     int count = get_menu_visible_count(submenu);
     int h = submenu->submenu_height ? submenu->submenu_height : submenu_default_height(count);
@@ -4799,7 +5635,7 @@ menu_redraw_do()
         {
             draw_ml_topbar();
             draw_ml_bottombar();
-            bfnt_draw_char(ICON_ML_Q_BACK, 680, -5, COLOR_WHITE, NO_BG_ERASE);
+            if (!TIDY_LV_MENU) bfnt_draw_char(ICON_ML_Q_BACK, 680, -5, COLOR_WHITE, NO_BG_ERASE);
         }
 
         if (beta_should_warn())
@@ -6089,7 +6925,7 @@ menu_help_go_to_selected_entry(
 
 static void menu_show_version(void)
 {
-    big_bmp_printf(FONT(FONT_MED, 60, MENU_BG_COLOR_HEADER_FOOTER),  10,  480 - font_med.height * 3,
+    big_bmp_printf(FONT(FONT_MED, 60, MENU_BG_COLOR_HEADER_FOOTER),  TIDY_MENU ? 20 : 10,  480 - font_med.height * 3,
         "Magic Lantern version: %s\n"
         "Git commit: %s\n"
         "Built on %s by %s.",

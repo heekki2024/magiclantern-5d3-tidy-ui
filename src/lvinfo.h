@@ -109,6 +109,13 @@ void lvinfo_add_item(struct lvinfo_item * item);
 /* called from backend */
 void lvinfo_display(int top, int bottom);
 
+/* are the info bars using the tidy style? (custom items may want to adjust their look) */
+#ifdef FEATURE_TIDY_LVINFO
+extern int lvinfo_tidy_style();
+#else
+#define lvinfo_tidy_style() 0
+#endif
+
 /* in lens.c, to be moved */
 extern int get_ml_topbar_pos();
 extern int get_ml_bottombar_pos();
