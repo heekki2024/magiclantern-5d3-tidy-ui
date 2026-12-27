@@ -32,6 +32,35 @@ int get_last_time_active() { return last_time_active; }
 static int bottom_bar_hack = 0;
 #endif
 
+#if defined(FEATURE_TIDY_LVINFO) && defined(CONFIG_LVAPP_HACK_DEBUGMSG) && defined(LV_SCREEN_SP_STATE)
+#define TIDY_HIDE_HALFSHUTTER_BAR
+
+/* Canon shows its own bottom bar (shutter, aperture, ISO...) over ours while the shutter
+ * button is pressed halfway, no matter what JUDGE_BOTTOM_INFO_DISP_TIMER_STATE says.
+ * In movie mode, our bar already shows these values, so we keep Canon's bar hidden:
+ * the code that draws Canon's screen is told that the button is not pressed.
+ *
+ * Only the copy used for drawing is changed. Focus, metering and taking pictures
+ * use other variables, and the focus box does not depend on this one. */
+static int halfshutter_bar_hack = 0;
+
+/* called from Canon's GUI task, while it refreshes the LiveView screen */
+static void tidy_hide_halfshutter_bar()
+{
+    static uint8_t idle_state = 0;
+    uint8_t state = LV_SCREEN_SP_STATE;
+
+    if (state == 2 || state == 4 || state == 7 || state == 8)
+    {
+        LV_SCREEN_SP_STATE = idle_state;
+    }
+    else if (state < 10)    /* 10 and above: changing a setting */
+    {
+        idle_state = state;
+    }
+}
+#endif
+
 #if defined(CONFIG_LVAPP_HACK_DEBUGMSG)
 
 #ifdef CONFIG_5D3
@@ -44,6 +73,13 @@ static void hacked_DebugMsg(int class, int level, char* fmt, ...)
     if (bottom_bar_hack && class == 131 && level == 1)
     {
         MEM(JUDGE_BOTTOM_INFO_DISP_TIMER_STATE) = 0;
+
+        #ifdef TIDY_HIDE_HALFSHUTTER_BAR
+        if (halfshutter_bar_hack)
+        {
+            tidy_hide_halfshutter_bar();
+        }
+        #endif
     }
     #endif
 
@@ -115,6 +151,11 @@ int handle_other_events(struct event * event)
             
             bottom_bar_hack = 1;
 
+            #ifdef TIDY_HIDE_HALFSHUTTER_BAR
+            /* card full or missing: let Canon show everything, including its warning */
+            halfshutter_bar_hack = is_movie_mode() && avail_shot > 0;
+            if (halfshutter_bar_hack) bottom_bar_dirty = 0; else
+            #endif
             if (get_halfshutter_pressed()) bottom_bar_dirty = 10;
 
             #ifdef UNAVI_FEEDBACK_TIMER_ACTIVE
@@ -144,6 +185,9 @@ int handle_other_events(struct event * event)
 
             bottom_bar_hack  = 0;
             bottom_bar_dirty = 0;
+            #ifdef TIDY_HIDE_HALFSHUTTER_BAR
+            halfshutter_bar_hack = 0;
+            #endif
         }
 
         /* Redraw ML bottom bar if Canon bar was displayed over it */

@@ -280,3 +280,9 @@
 
 // look for "JudgeBottomInfoDispTimerState(%d)"
 #define JUDGE_BOTTOM_INFO_DISP_TIMER_STATE	0x332C8
+
+// "SpState" in the message "JudgeHandleAvButtonOrMainDial Group(%#x) SpState(%#x)":
+// what the user is doing right now (2, 4, 7, 8: shutter button pressed, at least halfway).
+// This is a copy used only by the code that draws Canon's LiveView screen;
+// Canon refreshes it at the beginning of every LOCAL_DIALOG_REFRESH_LV event.
+#define LV_SCREEN_SP_STATE (*(volatile uint8_t*)0x2E723)

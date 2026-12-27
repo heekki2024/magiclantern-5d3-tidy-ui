@@ -238,6 +238,11 @@ int should_draw_bottom_bar()
         afframe_set_dirty();
         return 0;
     }
+    #ifdef FEATURE_TIDY_LVINFO
+    /* do not erase the focus box while focusing
+     * (without Canon's bottom bar, the check above no longer does that) */
+    if (get_halfshutter_pressed()) afframe_set_dirty();
+    #endif
     if (lv_disp_mode == 0) return 1;
     return 0;
 }
