@@ -232,12 +232,13 @@ static void hist_erase_label(int x_origin, int y_origin)
     }
 }
 
-/* tidy histogram: gray, with the colors only where the channels are different;
- * text and clip warnings are above the graph, so they don't cover it.
+/* tidy histogram: same colors as the classic one (don't make it gray: on Canon cameras,
+ * a gray histogram means it may not be accurate). Only the part below the noise floor is gray.
+ * Text and clip warnings are above the graph, so they don't cover it.
  * Each column is made of solid runs (this is a lot faster than choosing the color of every pixel). */
 static void hist_draw_image_tidy(int x_origin, int y_origin)
 {
-    static const uint8_t channel_colors[] = { COLOR_RED, COLOR_GREEN1, COLOR_LIGHT_BLUE };
+    static const uint8_t channel_colors[] = { COLOR_RED, COLOR_GREEN1, COLOR_LIGHT_BLUE };  /* for clip warnings */
 
     uint8_t * row = bmp_vram() + x_origin + y_origin * BMPPITCH;
     int log_max = log_length(histogram.max);
@@ -258,8 +259,9 @@ static void hist_draw_image_tidy(int x_origin, int y_origin)
     for (int i = 0; i < HIST_WIDTH; i++)
     {
         int lo, mid, hi;
-        int top_color = COLOR_RED;
-        int color = COLOR_GRAY(62);
+        int top_color = COLOR_WHITE;    /* only one channel */
+        int mid_color = COLOR_WHITE;    /* two channels */
+        int color = COLOR_WHITE;        /* all of them */
 
         if (histogram.is_rgb)
         {
@@ -269,14 +271,14 @@ static void hist_draw_image_tidy(int x_origin, int y_origin)
             lo = MIN(MIN(r, g), b);
             hi = MAX(MAX(r, g), b);
             mid = r + g + b - lo - hi;
-            if (hi != r) top_color = (hi == g) ? COLOR_GREEN1 : COLOR_LIGHT_BLUE;
+            top_color = hist_rgb_color(hi, r, g, b);
+            mid_color = hist_rgb_color(mid, r, g, b);
         }
         else
         {
             lo = mid = hi = HIST_SIZE(histogram.hist[i]);
             #if defined(FEATURE_FALSE_COLOR)
-            int false_color = falsecolor_fordraw(((i << 8) / HIST_WIDTH) & 0xFF);
-            if (false_color != COLOR_WHITE) color = false_color;
+            color = falsecolor_fordraw(((i << 8) / HIST_WIDTH) & 0xFF);
             #endif
         }
 
@@ -287,7 +289,7 @@ static void hist_draw_image_tidy(int x_origin, int y_origin)
         int y = hist_height;
         for ( ; y > hi ; y--, col += BMPPITCH) *col = COLOR_BG;
         for ( ; y > mid; y--, col += BMPPITCH) *col = top_color;
-        for ( ; y > lo ; y--, col += BMPPITCH) *col = COLOR_GRAY(36);
+        for ( ; y > lo ; y--, col += BMPPITCH) *col = mid_color;
         for ( ; y > 0  ; y--, col += BMPPITCH) *col = color;
 
         #ifdef FEATURE_RAW_HISTOGRAM
