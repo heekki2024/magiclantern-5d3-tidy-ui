@@ -1205,8 +1205,9 @@ static void canon_hold_step()
         canon_hold_done += CANON_HOLD_STEP;
         if (canon_hold_done >= CANON_HOLD_AFTER)
         {
-            /* all fine */
-            canon_hold_release(canon_hold_redraw);
+            /* all fine; after stopping, Canon may still have to paint its black box
+             * (it couldn't do it until now), so let it redraw everything */
+            canon_hold_release(canon_hold_redraw || canon_hold_stopping);
             return;
         }
     }

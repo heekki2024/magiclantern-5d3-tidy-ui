@@ -8,7 +8,7 @@ controls are the same as in the original.
 
 > **Tested on one camera (December 2026).** On a real 5D Mark III with firmware 1.2.3 it
 > starts from an SD card, the new screens show correctly, and short normal (H.264) recordings
-> work. Recordings longer than 20 seconds, RAW video and long use are not tested yet, and for
+> work. Recordings longer than 25 seconds, RAW video and long use are not tested yet, and for
 > firmware 1.1.3 it was only compiled. There is no download here. If you build it and try it,
 > you do so at your own risk.
 
@@ -39,7 +39,7 @@ drawing code; the landscape and all the values are examples.
 - Normal (H.264) recording shows one red dot, next to the time. Canon's own dot in the top right
   corner is hidden. To do that, Canon's screen is paused for a moment when you start or stop
   recording with the button (3 seconds at most). A black box may still show for a moment in that
-  corner after recording stops, for example when the card is full.
+  corner when recording stops by itself, for example when the card is full.
 - In movie mode, Canon's bottom bar no longer covers ours when you press the shutter button
   halfway (firmware 1.2.3 only). This also hides Canon's exposure scale and the number of shots
   left; press INFO to see them. Photo mode is unchanged.
@@ -90,7 +90,7 @@ The code was written with the help of AI (Claude).
 촬영 화면 위에 그려지는 표시를 바꿨고, 기능과 버튼 조작은 원본과 같아요.
 
 > **실제 카메라 한 대에서 확인했어요(2026년 12월).** 펌웨어 1.2.3인 5D Mark III에서 SD카드로
-> 켜지고, 새 화면과 짧은 일반(H.264) 녹화가 잘 돼요. 20초가 넘는 녹화, RAW 영상, 오래 쓰는 시험은
+> 켜지고, 새 화면과 짧은 일반(H.264) 녹화가 잘 돼요. 25초가 넘는 녹화, RAW 영상, 오래 쓰는 시험은
 > 아직 하지 않았고, 펌웨어 1.1.3은 빌드만 확인했어요. 설치 파일은 제공하지 않아요. 직접 빌드해서
 > 쓸 때 생기는 문제는 본인 책임이에요.
 
@@ -101,7 +101,7 @@ The code was written with the help of AI (Claude).
 - **촬영 화면:** 항목마다 자리가 정해져 있어서 값이 바뀌어도 움직이지 않아요.
 - **녹화 표시:** 일반(H.264) 녹화 때 빨간 점을 시간 옆에 하나만 보여요. 오른쪽 위에 나오던 캐논의
   점은 숨겨요. 그래서 버튼으로 녹화를 시작하거나 멈출 때 캐논 화면이 잠깐(길어도 3초) 멈춰요.
-  카드가 꽉 차서 저절로 멈출 때처럼, 녹화가 끝난 뒤 그 자리에 검은 박스가 잠깐 보일 수도 있어요.
+  카드가 꽉 차서 녹화가 저절로 멈출 때는 그 자리에 검은 박스가 잠깐 보일 수도 있어요.
 - **반셔터:** 영상 모드에서 셔터를 반만 눌러도 캐논 아래쪽 표시가 정보 줄을 가리지 않아요(펌웨어
   1.2.3만). 캐논의 노출 눈금과 남은 사진 수도 함께 숨겨지고, INFO 버튼으로 볼 수 있어요. 사진
   모드는 그대로예요.
