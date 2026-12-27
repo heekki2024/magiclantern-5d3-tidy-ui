@@ -1,7 +1,7 @@
 Magic Lantern
 =============
 
-> **This branch: Tidy UI for the 5D Mark III** (personal project; it runs on a real camera with firmware 1.2.3, but recording is not tested yet)  
+> **This branch: Tidy UI for the 5D Mark III** (personal project; it runs on a real camera with firmware 1.2.3; short H.264 recordings work, longer ones are not tested yet)  
 > [See all the screens and details / 화면과 설명 보기](doc/tidy-ui/README.md)
 >
 > ![Tidy UI menu](doc/tidy-ui/menu-after.png)
