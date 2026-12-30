@@ -2334,11 +2334,14 @@ int get_spot_focus(int dxb)
 static int spot_prev_xcb = 0;
 static int spot_prev_ycb = 0;
 static int spotmeter_dirty = 0;
+static volatile int spotmeter_refresh = 0;  /* draw it again as soon as possible */
 
 #ifdef FEATURE_TIDY_GRAPHS
 
-#define SPOT_FRAME (spotmeter_size + 8)     /* half size of the frame */
-#define SPOT_LABEL_HEIGHT 26
+/* keep it compact, to fit inside Canon's focus box (whose lines would cross our label) */
+#define SPOT_FRAME (spotmeter_size + 5)     /* half size of the frame */
+#define SPOT_LABEL_GAP 3                    /* from the frame to the label */
+#define SPOT_LABEL_HEIGHT 23                /* same as FONT_MED */
 
 static int spot_prev_label = 0;             /* half width of the label */
 static int spot_prev_frame = 0;             /* 0 = the frame was not displayed */
@@ -2381,7 +2384,7 @@ static void FAST spotmeter_clear_area(int x1, int y1, int x2, int y2, int protec
 static void spotmeter_clear(int xcb, int ycb, int frame, int label, int protect)
 {
     if (frame) spotmeter_clear_area(xcb - frame, ycb - frame, xcb + frame + 2, ycb + frame + 2, protect);
-    int y = ycb + SPOT_FRAME + 9;
+    int y = ycb + SPOT_FRAME + SPOT_LABEL_GAP;
     spotmeter_clear_area(xcb - label, y, xcb + label, y + SPOT_LABEL_HEIGHT - 1, protect);
 }
 
@@ -2391,7 +2394,7 @@ static void spotmeter_draw_tidy(int xcb, int ycb, int show_frame, const char * m
     int r = SPOT_FRAME;
     int width = bmp_string_width(FONT_MED, msg) + 18;
     int x = xcb - width/2;
-    int y = ycb + r + 9;
+    int y = ycb + r + SPOT_LABEL_GAP;
 
     spot_prev_frame = show_frame ? r : 0;
     spot_prev_label = width/2 + 1;
@@ -2418,10 +2421,18 @@ static void spotmeter_draw_tidy(int xcb, int ycb, int show_frame, const char * m
 
     bmp_fill(COLOR_BLACK, x + 1, y, width - 2, SPOT_LABEL_HEIGHT);
     bmp_fill(COLOR_BLACK, x, y + 1, width, SPOT_LABEL_HEIGHT - 2);
-    bmp_printf(FONT(FONT_MED, COLOR_WHITE, COLOR_BLACK), x + 9, y + 2, "%s", msg);
+    bmp_printf(FONT(FONT_MED, COLOR_WHITE, COLOR_BLACK), x + 9, y, "%s", msg);
 }
 
 #endif /* FEATURE_TIDY_GRAPHS */
+
+/* called before cleaning up Canon's focus box: that would also erase the white pixels from our label,
+ * leaving some broken digits until the next update */
+void spotmeter_erase_and_refresh()
+{
+    spotmeter_erase();
+    spotmeter_refresh = 1;
+}
 
 // will be called from prop_handler PROP_LV_AFFRAME
 // no BMP_LOCK here, please
@@ -4358,8 +4369,11 @@ livev_hipriority_task( void* unused )
         #ifdef FEATURE_SPOTMETER
         // update spotmeter every second, not more often than that
         static int spotmeter_aux = 0;
-        if (spotmeter_draw && should_run_polling_action(1000, &spotmeter_aux))
+        if (spotmeter_draw && (spotmeter_refresh || should_run_polling_action(1000, &spotmeter_aux)))
+        {
+            spotmeter_refresh = 0;
             BMP_LOCK( if (lv) spotmeter_step(); )
+        }
         #endif
 
         #ifdef CONFIG_ELECTRONIC_LEVEL

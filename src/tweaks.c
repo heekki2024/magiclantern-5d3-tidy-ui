@@ -323,6 +323,10 @@ void clear_lv_afframe()
     uint8_t* M = (uint8_t*)get_bvram_mirror();
     if (!M) return;
 
+    #if defined(FEATURE_SPOTMETER) && defined(FEATURE_TIDY_GRAPHS)
+    spotmeter_erase_and_refresh();
+    #endif
+
     get_afframe_pos(720, 480, &xaf, &yaf);
     xaf = N2BM_X(xaf);
     yaf = N2BM_Y(yaf);

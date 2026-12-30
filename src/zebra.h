@@ -80,6 +80,7 @@ void get_spot_yuv_ex(int size_dxb, int dx, int dy, int* Y, int* U, int* V, int d
 
 /* private */
 void spotmeter_erase();
+void spotmeter_erase_and_refresh();
 
 /* yuv zebra analysis */
 int get_under_and_over_exposure(int thr_lo, int thr_hi, int* under, int* over);
