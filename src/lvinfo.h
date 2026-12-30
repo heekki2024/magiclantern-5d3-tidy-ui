@@ -125,6 +125,9 @@ extern int lvinfo_canon_dot_skip_redraw();
 #endif
 
 /* in lens.c, to be moved */
+/* our bars are normally placed 2 pixels away from the screen edge (not visible on black borders);
+ * if they are see-through, their background covers these pixels as well */
+#define LVINFO_MAX_EDGE_GAP 4
 extern int get_ml_topbar_pos();
 extern int get_ml_bottombar_pos();
 extern void update_lens_display(int top, int bottom);   /* refactor with CBR */

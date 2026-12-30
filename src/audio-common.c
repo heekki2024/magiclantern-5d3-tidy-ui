@@ -206,7 +206,7 @@ static char right_label[10] = "RIGHT";
 /* Tidy meters, 23 pixels high: thin gray bars, yellow from -12dB, red from -3dB.
  * These are refreshed all the time, so every pixel is written only once (no flicker),
  * and the text is printed without formatting (faster). */
-static void draw_meter_tidy(int x, int y, int width, int height, struct audio_level * level, const char * label)
+static void draw_meter_tidy(int x, int y, int width, int height, struct audio_level * level, const char * label, int bg)
 {
     const int32_t db_peak_fast = audio_level_to_db( level->peak_fast );
     const int32_t db_peak = audio_level_to_db( level->peak );
@@ -219,12 +219,12 @@ static void draw_meter_tidy(int x, int y, int width, int height, struct audio_le
     bar = MAX(MIN(bar, peak), 0);
     peak = MAX(peak, 0);
 
-    /* the bar, one color after another, with a small black border at both ends */
+    /* the bar, one color after another, with a small border (background color) at both ends */
     const int ends[] = { 0, MIN(bar, bar_w * 28/40), MIN(bar, bar_w * 37/40), bar, peak, peak + 3, bar_w, bar_w + 4 };
     const uint8_t colors[] = {
-        COLOR_BLACK, COLOR_GRAY(72), COLOR_YELLOW, COLOR_RED, COLOR_GRAY(18),
+        bg, COLOR_GRAY(72), COLOR_YELLOW, COLOR_RED, COLOR_GRAY(18),
         db_peak < -12 ? COLOR_WHITE : db_peak < -3 ? COLOR_YELLOW : COLOR_RED,
-        COLOR_GRAY(18), COLOR_BLACK
+        COLOR_GRAY(18), bg
     };
 
     uint8_t * row = bmp_vram() + BM(bar_x, y);
@@ -232,7 +232,7 @@ static void draw_meter_tidy(int x, int y, int width, int height, struct audio_le
     {
         if (i < 3 || i >= 9)
         {
-            memset(row - 4, COLOR_BLACK, bar_w + 8);
+            memset(row - 4, bg, bar_w + 8);
             continue;
         }
         for (int k = 0, start = -4; k < COUNT(ends); k++)
@@ -243,7 +243,7 @@ static void draw_meter_tidy(int x, int y, int width, int height, struct audio_le
         }
     }
 
-    int fnt = FONT(FONT_SMALL, COLOR_GRAY(60), COLOR_BLACK);
+    int fnt = FONT(FONT_SMALL, bg == COLOR_BLACK ? COLOR_GRAY(60) : COLOR_GRAY(80), bg);
     int db = COERCE(-db_peak, 1, 99);
     char msg[4] = { db < 10 ? ' ' : '-', db < 10 ? '-' : '0' + db / 10, '0' + db % 10, 0 };
     int x_label = x + 2;
@@ -252,15 +252,15 @@ static void draw_meter_tidy(int x, int y, int width, int height, struct audio_le
     bmp_puts(fnt, &x_db, &y, msg);
 }
 
-static void draw_meters_tidy(int x, int y, int width)
+static void draw_meters_tidy(int x, int y, int width, int bg)
 {
     /* LEFT and RIGHT are too long, but keep the input names, if any */
     int is_default = streq(left_label, "LEFT ");
 
-    bmp_fill(COLOR_BLACK, x, y, 2, 23);
-    draw_meter_tidy(x, y, width, 11, &audio_levels[0], is_default ? "L" : left_label);
+    bmp_fill(bg, x, y, 2, 23);
+    draw_meter_tidy(x, y, width, 11, &audio_levels[0], is_default ? "L" : left_label, bg);
 #if !(defined(CONFIG_500D) || defined(CONFIG_1100D))         // mono mic on 500d and 1100d
-    draw_meter_tidy(x, y + 11, width, 12, &audio_levels[1], is_default ? "R" : right_label);
+    draw_meter_tidy(x, y + 11, width, 12, &audio_levels[1], is_default ? "R" : right_label, bg);
 #endif
 }
 
@@ -400,6 +400,9 @@ static int audio_cmd_to_gain_x1000(int cmd);
 static int audio_meter_x = INT_MIN;
 static int audio_meter_y = INT_MIN;
 static int audio_meter_width = INT_MIN;
+#ifdef FEATURE_TIDY_GRAPHS
+static int audio_meter_bg = COLOR_BLACK;    /* same as the info bar */
+#endif
 
 static int audio_meters_are_drawn_common()
 {
@@ -443,12 +446,14 @@ static void draw_meters(void)
     }
     
 #ifdef FEATURE_TIDY_GRAPHS
+    int bg = audio_meter_bg;
     if (menu_active_and_not_hidden())
     {
         x0 = 20;
         width = 680;
+        bg = COLOR_BLACK;
     }
-    draw_meters_tidy(x0, y0, width);
+    draw_meters_tidy(x0, y0, width, bg);
 #else
     draw_meter( x0, y0 + 0, 10, &audio_levels[0], left_label, width);
     draw_ticks( x0, y0 + 10, 2, width);
@@ -493,6 +498,10 @@ static LVINFO_UPDATE_FUNC(audio_meter_update)
             if (!can_draw) return;
         }
         
+        #ifdef FEATURE_TIDY_GRAPHS
+        /* see-through bar: no black box over the image */
+        audio_meter_bg = (item->color_bg == COLOR_BG_DARK) ? COLOR_BG_DARK : COLOR_BLACK;
+        #endif
         audio_meter_x = item->x - item->width/2;
         audio_meter_y = item->y;
         audio_meter_width = item->width - label_width;

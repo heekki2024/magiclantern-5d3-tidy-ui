@@ -3,6 +3,7 @@
 #include <menu.h>
 #include <bmp.h>
 #include <lvinfo.h>
+#include <cropmarks.h>
 #include <gui-common.h>
 #include <gui.h>
 #include <zebra.h>
@@ -580,7 +581,7 @@ void lvinfo_align_and_display(struct lvinfo_item * items[], int count, int bar_x
 #define TIDY_GAP 20
 #define TIDY_SMALL_GAP 14
 #define TIDY_MIN_GAP 16         /* between left and right side */
-#define TIDY_GRAY (is_movie_mode() ? COLOR_GRAY(55) : COLOR_GRAY(80))   /* photo mode: brighter, because the bars are over the image */
+#define TIDY_GRAY tidy_gray
 #define TIDY_DOT_WIDTH 26
 
 int lvinfo_tidy_style()
@@ -590,6 +591,29 @@ int lvinfo_tidy_style()
     #else
     return is_movie_mode();
     #endif
+}
+
+/* the color of the small items, on the bar we are drawing right now */
+static GUARDED_BY(lvinfo_sem) int tidy_gray = COLOR_GRAY(55);
+
+/* background of our bars: black border, or see-through if they are over the image (photo mode, 3:2 raw video) */
+static REQUIRES(lvinfo_sem)
+int tidy_choose_background(int bg)
+{
+    if (bg == 0) bg = COLOR_BG_DARK;
+
+    /* Canon's black borders are going to be erased, see cropmarks_erase_canon_borders */
+    if (movie_cropmarks_are_fullscreen()) bg = COLOR_BG_DARK;
+
+    if (is_movie_mode())
+    {
+        /* Canon may also use this one outside the 16:9 area */
+        if (bg == COLOR_TRANSPARENT_GRAY) bg = COLOR_BG_DARK;
+    }
+
+    /* over the image: brighter, easier to read */
+    tidy_gray = (is_movie_mode() && bg != COLOR_BG_DARK) ? COLOR_GRAY(55) : COLOR_GRAY(80);
+    return bg;
 }
 
 static LVINFO_UPDATE_FUNC(tidy_status_update);
@@ -1075,8 +1099,7 @@ void tidy_display_bar(int bottom, int bar_y, int bar_height)
     int first = bottom ? tidy_top_count : 0;
     int last = bottom ? tidy_count : tidy_top_count;
     
-    int bg = bottom ? BOTTOMBAR_BGCOLOR : TOPBAR_BGCOLOR;
-    if (bg == 0) bg = COLOR_BG_DARK;
+    int bg = tidy_choose_background(bottom ? BOTTOMBAR_BGCOLOR : TOPBAR_BGCOLOR);
 
     tidy_find_layout(first, last, bg);
 
@@ -1098,6 +1121,15 @@ void tidy_display_bar(int bottom, int bar_y, int bar_height)
     }
     bmp_fill(bg, x, bar_y, TOTAL_WIDTH - x, bar_height);
 
+    if (bg == COLOR_BG_DARK)
+    {
+        /* no thin line of bright image between our bar and the screen edge */
+        int above = bar_y - os.y0;
+        int below = os.y_max - (bar_y + bar_height);
+        if (above > 0 && above <= LVINFO_MAX_EDGE_GAP) bmp_fill(bg, 0, os.y0, TOTAL_WIDTH, above);
+        if (below > 0 && below <= LVINFO_MAX_EDGE_GAP) bmp_fill(bg, 0, bar_y + bar_height, TOTAL_WIDTH, below);
+    }
+
     if (!bottom)
     {
         tidy_hide_canon_dot(bar_y, bar_height);
@@ -1108,8 +1140,7 @@ void tidy_display_bar(int bottom, int bar_y, int bar_height)
 static REQUIRES(lvinfo_sem)
 void tidy_repair_right_side(int bar_y, int bar_height)
 {
-    int bg = TOPBAR_BGCOLOR;
-    if (bg == 0) bg = COLOR_BG_DARK;
+    int bg = tidy_choose_background(TOPBAR_BGCOLOR);
 
     int x0 = os.x_max - TIDY_CANON_DOT_WIDTH;
     int x = x0;

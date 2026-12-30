@@ -24,6 +24,9 @@ static int crop_dirty = 0; // redraw cropmarks after some time (unit: 0.1s)
 static int cropmarks_x = -1;
 static int cropmarks_y = -1;
 
+/* special value for cropmarks_x and cropmarks_y: no borders (set_movie_cropmarks will never use this) */
+#define CROPMARKS_FULLSCREEN 0
+
 void crop_set_dirty(int value)
 {
     crop_dirty = MAX(crop_dirty, value);
@@ -271,6 +274,12 @@ static void cropmarks_clear_last_frame()
 /* only for bitmap cropmarks: if there are any overriden cropmarks, show where they are */
 static void cropmarks_draw_frame()
 {
+    if (cropmarks_x == CROPMARKS_FULLSCREEN)
+    {
+        /* nothing to show */
+        return;
+    }
+
     if (cropmarks_x != -1 && cropmarks_y != -1)
     {
         int x1 = (cropmarks_x >> 16);
@@ -512,6 +521,11 @@ static void FAST default_movie_cropmarks()
             crop_y = ((os.y0 + os.off_169) << 16) | (os.y_max - os.off_169);
         }
     }
+    else if (crop_x == CROPMARKS_FULLSCREEN)
+    {
+        crop_x = (os.x0 << 16) | os.x_max;
+        crop_y = (os.y0 << 16) | os.y_max;
+    }
     
     /*
         doesn't work with HDMI, please fix that, I don't have it
@@ -576,6 +590,80 @@ void reset_movie_cropmarks()
 {
     cropmarks_x = cropmarks_y = -1;
 }
+
+void set_movie_cropmarks_fullscreen()
+{
+    cropmarks_x = cropmarks_y = CROPMARKS_FULLSCREEN;
+}
+
+int movie_cropmarks_fullscreen_supported()
+{
+#ifdef FEATURE_TIDY_RAW_PREVIEW
+    /* without black borders, our info bars are see-through, just like in photo mode */
+    return !EXT_MONITOR_CONNECTED;
+#else
+    return 0;
+#endif
+}
+
+int movie_cropmarks_are_fullscreen()
+{
+    return cropmarks_x == CROPMARKS_FULLSCREEN && lv && is_movie_mode() && movie_cropmarks_fullscreen_supported();
+}
+
+#ifdef FEATURE_TIDY_RAW_PREVIEW
+/* In movie mode, Canon paints everything outside the 16:9 area in solid black, over the image
+ * (DlgLiveViewBackground: SubMovieAspectUpperFrame, SubMovieAspectDownFrame and a thin line next to each of them).
+ * Erase these rows if the info bars are supposed to be over the image. Canon may paint them again at any time,
+ * so this is called all the time; usually there's nothing to do, and it only reads one pixel from each row.
+ * Returns 1 if anything was erased (that includes our info bars). */
+static int cropmarks_erase_canon_borders()
+{
+    uint8_t * const bvram = bmp_vram();
+    uint8_t * const mirror = get_bvram_mirror();
+    if (!bvram || !mirror) return 0;
+
+    int topbar = get_ml_topbar_pos();
+    int bottombar = get_ml_bottombar_pos();
+    int num_rows = os.off_169 + 8;      /* including the thin line */
+    int erased = 0;
+
+    /* Canon's rows have the same color on the entire width; check a few pixels from each row:
+     * - our info bars: at both ends, where they are always see-through (no text)
+     * - other rows: near the center, as the sides may have been already erased (old cropmarks) */
+    const int in_bar[] = { 0, os.x_ex - 1 };
+    const int in_other[] = { os.x_ex * 8/16, os.x_ex * 6/16, os.x_ex * 7/16, os.x_ex * 9/16, os.x_ex * 10/16 };
+
+    for (int i = 0; i < num_rows * 2; i++)
+    {
+        int y = (i < num_rows) ? os.y0 + i : os.y_max - 1 - (i - num_rows);
+        int bar = (y >= topbar && y < topbar + 32) || (y >= bottombar && y < bottombar + 32) ||
+            (y < topbar && topbar - os.y0 <= LVINFO_MAX_EDGE_GAP) ||
+            (y >= bottombar + 32 && os.y_max - (bottombar + 32) <= LVINFO_MAX_EDGE_GAP);
+        const int * check = bar ? in_bar : in_other;
+        int count = bar ? COUNT(in_bar) : COUNT(in_other);
+
+        uint8_t * b = bvram + BM(os.x0, y);
+        int color = b[check[0]];
+        if (color == 0 || (bar && color == COLOR_BG_DARK)) continue;
+
+        int same = 1;
+        while (same < count && b[check[same]] == color) same++;
+        if (same < count) continue;
+
+        /* our cropmarks, zebras and focus peaking are in the mirror */
+        uint8_t * m = mirror + BM(os.x0, y);
+        if ((m[check[0]] & 0x7F) == color) continue;
+
+        for (int x = 0; x < os.x_ex; x++)
+        {
+            if (b[x] == color && (m[x] & 0x7F) != color) b[x] = 0;
+        }
+        erased = 1;
+    }
+    return erased;
+}
+#endif
 
 static void cropmark_step()
 {

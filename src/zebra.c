@@ -4404,6 +4404,14 @@ livev_hipriority_task( void* unused )
                 if (lens_display_dirty) lens_display_dirty--;
             }
 
+            #ifdef FEATURE_TIDY_RAW_PREVIEW
+            /* 3:2 raw video: Canon may paint its black borders at any time, over the image and over our info bars */
+            if (movie_cropmarks_are_fullscreen())
+            {
+                BMP_LOCK( if (lv && zebra_should_run() && cropmarks_erase_canon_borders()) update_lens_display(1,1); )
+            }
+            #endif
+
             #ifdef FEATURE_TIDY_LVINFO
             /* Canon may redraw its dot at any time (usually there's nothing to do: this only reads a few pixels) */
             if (RECORDING_H264_STARTED && get_global_draw())

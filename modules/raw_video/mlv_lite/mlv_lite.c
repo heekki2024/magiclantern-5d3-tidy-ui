@@ -555,11 +555,36 @@ static inline int pre_recorded_frames()
         : 0;
 }
 
+/* does the recorded image cover the entire LiveView screen? (e.g. 1920x1280)
+ * if yes, the info bars can be drawn over Canon's preview; no need for black borders
+ * note: this can't be checked with RAW2BM, as our own preview changes it */
+static int frame_covers_entire_screen(void)
+{
+    if (lv_dispsize != 1) return 0;
+
+    /* same tests as in raw_rec_should_preview */
+    int raw_active_width = raw_info.active_area.x2 - raw_info.active_area.x1;
+    int raw_active_height = raw_info.active_area.y2 - raw_info.active_area.y1;
+    if (raw_active_width > 2000) return 0;
+    if (raw_active_height > (video_mode_fps <= 30 ? 1300 : 720)) return 0;
+    if (res_x*9 >= res_y*16) return 0;
+
+    /* Canon preview is a little smaller than the active area, see raw_set_geometry */
+    if (res_x < raw_active_width - 28) return 0;
+    if (res_y < raw_active_height - 16) return 0;
+
+    return movie_cropmarks_fullscreen_supported();
+}
+
 static void refresh_cropmarks()
 {
     if (lv_dispsize > 1 || raw_rec_should_preview() || !raw_video_enabled)
     {
         reset_movie_cropmarks();
+    }
+    else if (frame_covers_entire_screen())
+    {
+        set_movie_cropmarks_fullscreen();
     }
     else
     {
@@ -4210,6 +4235,7 @@ static int raw_rec_should_preview(void)
 
     int prefer_framing_preview = 
         (res_x < max_res_x * 80/100) ? 1 :  /* prefer correct framing instead of large black bars */
+        (PREVIEW_AUTO && frame_covers_entire_screen()) ? 0 :    /* see-through info bars -> nothing is hidden */
         (res_x*9 < res_y*16)         ? 1 :  /* tall aspect ratio -> prevent image hiding under info bars*/
         (framing_incorrect)          ? 1 :  /* use correct framing in modes where Canon preview is incorrect */
                                        0 ;  /* otherwise, use plain LiveView */
