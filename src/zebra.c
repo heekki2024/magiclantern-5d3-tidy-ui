@@ -941,58 +941,6 @@ static int zebra_rgb_solid_color(int underexposed, int clipR, int clipG, int cli
 #endif // FEATURE_ZEBRA
 
 #ifdef FEATURE_WAVEFORM
-
-#ifdef FEATURE_TIDY_GRAPHS
-/* same size, position and brightness levels as the classic waveform, but with transparent background and gray lines */
-static void FAST waveform_draw_image_tidy(int x_origin, int y_origin, int height)
-{
-    int factor = WAVEFORM_FACTOR;
-    int w = WAVEFORM_WIDTH * factor;
-    int smooth = (height < WAVEFORM_HEIGHT) ? 2 : 1;
-    int bg = (waveform_bg == COLOR_ALMOST_BLACK) ? COLOR_BG : waveform_bg;
-    uint8_t * const bvram = bmp_vram();
-
-    /* waveform level -> color */
-    uint8_t colors[256];
-    int num_empty = 0;
-    for (int i = 0; i < 256; i++)
-    {
-        int level = (i * smooth * 42) >> 7;
-        colors[i] = (level > 42 - 5) ? COLOR_RED : level + 38 + 5;
-        if (level == 0) num_empty++;
-    }
-
-    for (int row = 0; row < height; row++)
-    {
-        int y_bmp = y_origin + row;
-        if (y_bmp < 0 || y_bmp >= BMP_H_PLUS) continue;
-
-        int line = (row == height/4 || row == height/2 || row == height*3/4);
-        memset(colors, line ? COLOR_GRAY(28) : bg, num_empty);
-
-        int y = (smooth > 1) ? (row * WAVEFORM_HEIGHT + height - 1) / height : row / factor;
-        const uint8_t * src = &WAVEFORM_UNSAFE(0, WAVEFORM_HEIGHT - y - 1);
-        uint32_t * dst = (uint32_t *)(bvram + x_origin + y_bmp * BMPPITCH);
-
-        if (factor == 1)
-        {
-            for (int i = 0; i < w; i += 4, src += 4)
-                *dst++ = colors[src[0]] | (colors[src[1]] << 8) | (colors[src[2]] << 16) | ((uint32_t)colors[src[3]] << 24);
-        }
-        else if (factor == 2)
-        {
-            for (int i = 0; i < w; i += 4, src += 2)
-                *dst++ = (colors[src[0]] | ((uint32_t)colors[src[1]] << 16)) * 0x101;
-        }
-        else
-        {
-            for (int i = 0; i < w; i += 4, src++)
-                *dst++ = (uint32_t)colors[src[0]] * 0x01010101;
-        }
-    }
-}
-#endif
-
 /** Draw the waveform image into the bitmap framebuffer.
  *
  * Draw one pixel at a time; it seems to be ok with err70.
@@ -1019,12 +967,6 @@ waveform_draw_image(
     
     uint8_t * const bvram = bmp_vram();
     if (!bvram) return;
-
-    #ifdef FEATURE_TIDY_GRAPHS
-    waveform_draw_image_tidy(x_origin, y_origin, height);
-    return;
-    #endif
-
     unsigned pitch = BMPPITCH;
     if( histogram.max == 0 )
         histogram.max = 1;

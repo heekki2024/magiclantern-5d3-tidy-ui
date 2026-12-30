@@ -32,6 +32,6 @@
 #define FEATURE_TIDY_LV_MENU // restyled transparent menu (over LiveView)
 #define FEATURE_TIDY_FILE_MAN // restyled file list in the File Manager (requires FEATURE_TIDY_MENU)
 #define FEATURE_TIDY_NOTIFY // restyled notifications
-#define FEATURE_TIDY_GRAPHS // restyled histogram, waveform, spotmeter and audio meters
+#define FEATURE_TIDY_GRAPHS // restyled spotmeter and audio meters; histogram text above the graph
 
 //~ #define FEATURE_JUNKIE_MENU
