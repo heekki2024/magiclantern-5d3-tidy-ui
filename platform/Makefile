@@ -372,6 +372,7 @@ ML_SRC_OBJS_00 = \
     screenshot.o \
     fileprefix.o \
     lvinfo.o \
+    vertical.o \
     builtin-enforcing.o \
     powersave.o \
     ml-cbr.o \

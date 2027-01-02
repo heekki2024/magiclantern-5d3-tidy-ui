@@ -85,6 +85,9 @@ typedef struct _font {
     int cTableSizeMax;                // max size of cTable (max size currently allocated)
 } font;
 
+/* only available with FEATURE_TIDY_VERTICAL */
+extern const uint8_t * rbf_get_glyph(font *rbf_font, int ch, int *row_width, int *width, int *height);
+
 //-------------------------------------------------------------------
 // private functions for bmp.c; for user code, please use BMP and fontspec API (bmp_printf, bmp_string_width, FONT_MED...)
 extern int rbf_str_width(font *rbf_font, const char *str);

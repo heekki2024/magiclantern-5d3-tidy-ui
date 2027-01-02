@@ -7,6 +7,8 @@
 #include <gui-common.h>
 #include <gui.h>
 #include <zebra.h>
+#include <vertical.h>
+#include <histogram.h>
 
 #define MAX_ITEMS 64
 #define MIN_SPACING 24
@@ -576,9 +578,14 @@ void lvinfo_align_and_display(struct lvinfo_item * items[], int count, int bar_x
  * Exposure settings are large and white, the others are small and gray; filled boxes are only for warnings.
  * The items, their update functions and the refresh rate are the same as with the classic bars. */
 
+/* If the camera is held vertically, the bars are shorter and everything is drawn upright.
+ * All coordinates are as seen by the user; rot_* functions take care of the rest. */
+static GUARDED_BY(lvinfo_sem) struct rotation tidy_rot = { 0 };
+
+#define TIDY_WIDTH (tidy_rot.dir ? VERTICAL_WIDTH : TOTAL_WIDTH)
 #define TIDY_LEFT 20
-#define TIDY_RIGHT 700
-#define TIDY_GAP 20
+#define TIDY_RIGHT (TIDY_WIDTH - 20)
+#define TIDY_GAP (tidy_rot.dir ? 15 : 20)
 #define TIDY_SMALL_GAP 14
 #define TIDY_MIN_GAP 16         /* between left and right side */
 #define TIDY_GRAY tidy_gray
@@ -593,13 +600,43 @@ int lvinfo_tidy_style()
     #endif
 }
 
+#ifdef FEATURE_TIDY_VERTICAL
+/* fixme: false thread safety warning: only used by the items, while drawing the bars */
+NO_THREAD_SAFETY_ANALYSIS
+const struct rotation * lvinfo_rotation()
+{
+    return &tidy_rot;
+}
+#endif
+
+#define TIDY_BAR_HEIGHT 32
+
+/* where are our bars? */
+static REQUIRES(lvinfo_sem)
+int tidy_bar_pos(int bottom)
+{
+    if (tidy_rot.dir) return bottom ? VERTICAL_HEIGHT - 2 - TIDY_BAR_HEIGHT : 2;
+    return bottom ? get_ml_bottombar_pos() : get_ml_topbar_pos();
+}
+
 /* the color of the small items, on the bar we are drawing right now */
 static GUARDED_BY(lvinfo_sem) int tidy_gray = COLOR_GRAY(55);
 
 /* background of our bars: black border, or see-through if they are over the image (photo mode, 3:2 raw video) */
 static REQUIRES(lvinfo_sem)
-int tidy_choose_background(int bg)
+int tidy_choose_background(int bottom)
 {
+    if (tidy_rot.dir)
+    {
+        /* our bars are on the left and right side of the screen, so the black borders (16:9 video) can only
+         * cover their ends; rot_* functions take care of them. In 4:3 modes, the borders cover the entire bar. */
+        vertical_find_borders(&tidy_rot, (tidy_rot.dir == 1) == !!bottom ? VERTICAL_HEIGHT - 1 : 0);
+        int black = (tidy_rot.black_top == VERTICAL_WIDTH);
+        tidy_gray = black ? COLOR_GRAY(55) : COLOR_GRAY(80);
+        return black ? COLOR_BLACK : COLOR_BG_DARK;
+    }
+
+    int bg = bottom ? BOTTOMBAR_BGCOLOR : TOPBAR_BGCOLOR;
     if (bg == 0) bg = COLOR_BG_DARK;
 
     /* Canon's black borders are going to be erased, see cropmarks_erase_canon_borders */
@@ -636,41 +673,42 @@ struct tidy_slot
     uint8_t rank;               /* not enough space? the items with low rank will disappear first */
     int16_t min_x;              /* preferred position */
     int16_t reserve;            /* reserved width, so the next items will not move */
+    uint8_t upright;            /* custom drawing works on a vertically held camera, too */
 };
 
 #define TIDY_RANK_KEEP 45       /* reduce the font size before hiding these */
 #define TIDY_RANK_OTHER 50
 
 static const struct tidy_slot tidy_slots[] = {
-    { "Rec. Status",            0, TIDY_SOURCE, 0, 0, 0 },
-    { "REC indicators",         0, TIDY_SOURCE, 0, 0, 0 },
-    { "Free space",             0, TIDY_SOURCE, 0, 0, 0 },
-    { "Tidy status",            0, TIDY_MAIN,        100, 0, 0 },
-    { "Pic Quality",            0, TIDY_MAIN,         80, 0, 0 },
-    { "FPS",                    0, TIDY_MAIN,         70, 0, 85 },
-    { "Tidy note",              0, TIDY_MAIN,         90, 0, 90 },
-    { "Clock",                  0, TIDY_SMALL_RIGHT,  20, 0, 0 },
-    { "Temperature",            0, TIDY_SMALL_RIGHT,  44, 0, 0 },
-    { "Pic.Style",              0, TIDY_SMALL_RIGHT,  14, 0, 0 },
-    { "MVI number",             0, TIDY_SMALL_RIGHT,  10, 0, 0 },
-    { "ALO/HTP",                0, TIDY_SMALL_RIGHT,  12, 0, 0 },
-    { "Disp preset",            0, TIDY_SMALL_RIGHT,  22, 0, 0 },
-    { 0,                        0, TIDY_SMALL_RIGHT,  TIDY_RANK_OTHER, 0, 0 },
-    { "Audio meters",           0, TIDY_SMALL_RIGHT,  42, 0, 0 },
+    { "Rec. Status",            0, TIDY_SOURCE, 0, 0, 0, 0 },
+    { "REC indicators",         0, TIDY_SOURCE, 0, 0, 0, 0 },
+    { "Free space",             0, TIDY_SOURCE, 0, 0, 0, 0 },
+    { "Tidy status",            0, TIDY_MAIN,        100, 0, 0, 1 },
+    { "Pic Quality",            0, TIDY_MAIN,         80, 0, 0, 0 },
+    { "FPS",                    0, TIDY_MAIN,         70, 0, 85, 0 },
+    { "Tidy note",              0, TIDY_MAIN,         90, 0, 90, 0 },
+    { "Clock",                  0, TIDY_SMALL_RIGHT,  20, 0, 0, 0 },
+    { "Temperature",            0, TIDY_SMALL_RIGHT,  44, 0, 0, 0 },
+    { "Pic.Style",              0, TIDY_SMALL_RIGHT,  14, 0, 0, 0 },
+    { "MVI number",             0, TIDY_SMALL_RIGHT,  10, 0, 0, 0 },
+    { "ALO/HTP",                0, TIDY_SMALL_RIGHT,  12, 0, 0, 0 },
+    { "Disp preset",            0, TIDY_SMALL_RIGHT,  22, 0, 0, 0 },
+    { 0,                        0, TIDY_SMALL_RIGHT,  TIDY_RANK_OTHER, 0, 0, 0 },
+    { "Audio meters",           0, TIDY_SMALL_RIGHT,  42, 0, 0, 0 },
 
-    { "Mode",                   1, TIDY_SMALL,        15, 0, 0 },
-    { "Crop info",              1, TIDY_SMALL,        45, 0, 0 },
-    { "Focal len",              1, TIDY_SMALL,        25, 0, 0 },
-    { "IS",                     1, TIDY_SMALL,        10, 0, 0 },
-    { "AF/MF",                  1, TIDY_SMALL,        35, 0, 0 },
-    { "Focus dist",             1, TIDY_SMALL,        30, 0, 0 },
-    { "Exposure Compensation",  1, TIDY_SMALL,        TIDY_RANK_OTHER, 0, 0 },
-    { 0,                        1, TIDY_SMALL,        TIDY_RANK_OTHER, 0, 0 },
-    { "Aperture",               1, TIDY_MAIN,         90, 222, 60 },
-    { "Shutter",                1, TIDY_MAIN,         90, 0, 64 },
-    { "ISO",                    1, TIDY_MAIN,         90, 0, 90 },
-    { "White Balance",          1, TIDY_MAIN,         90, 0, 0 },
-    { "Battery",                1, TIDY_SMALL_RIGHT,  80, 0, 0 },
+    { "Mode",                   1, TIDY_SMALL,        15, 0, 0, 0 },
+    { "Crop info",              1, TIDY_SMALL,        45, 0, 0, 0 },
+    { "Focal len",              1, TIDY_SMALL,        25, 0, 0, 0 },
+    { "IS",                     1, TIDY_SMALL,        10, 0, 0, 0 },
+    { "AF/MF",                  1, TIDY_SMALL,        35, 0, 0, 0 },
+    { "Focus dist",             1, TIDY_SMALL,        30, 0, 0, 0 },
+    { "Exposure Compensation",  1, TIDY_SMALL,        TIDY_RANK_OTHER, 0, 0, 0 },
+    { 0,                        1, TIDY_SMALL,        TIDY_RANK_OTHER, 0, 0, 0 },
+    { "Aperture",               1, TIDY_MAIN,         90, 222, 60, 0 },
+    { "Shutter",                1, TIDY_MAIN,         90, 0, 64, 0 },
+    { "ISO",                    1, TIDY_MAIN,         90, 0, 90, 0 },
+    { "White Balance",          1, TIDY_MAIN,         90, 0, 0, 0 },
+    { "Battery",                1, TIDY_SMALL_RIGHT,  80, 0, 0, 1 },
 };
 
 /* all items, in the same order as in tidy_slots; the first ones are for the top bar */
@@ -811,12 +849,12 @@ static LVINFO_UPDATE_FUNC(tidy_status_update)
             for (int dy = 0; dy <= r; dy++)
             {
                 while (dx * dx + dy * dy > r * r + r) dx--;
-                bmp_fill(dot, x + 9 - dx, y - dy, 2 * dx + 1, 1);
-                bmp_fill(dot, x + 9 - dx, y + dy, 2 * dx + 1, 1);
+                lvinfo_fill(dot, x + 9 - dx, y - dy, 2 * dx + 1, 1);
+                lvinfo_fill(dot, x + 9 - dx, y + dy, 2 * dx + 1, 1);
             }
         }
         int fnt = FONT(item->fontspec, item->color_fg, item->color_bg) & ~FONT_ALIGN_MASK;
-        bmp_printf(fnt, x + dot_width, item->y, "%s", buffer);
+        lvinfo_printf(fnt, x + dot_width, item->y, "%s", buffer);
     }
 }
 
@@ -866,7 +904,7 @@ int tidy_layout(int first, int last, int use_reserved_space)
     int left = TIDY_LEFT;
     int right = TIDY_RIGHT;
     int left_end = 0;
-    int right_start = TIDY_RIGHT;
+    int right_start = right;
     int prev_small = 0;
     
     for (int i = first; i < last; i++)
@@ -893,7 +931,7 @@ int tidy_layout(int first, int last, int use_reserved_space)
             }
             if (use_reserved_space)
             {
-                left = MAX(left, slot->min_x);
+                if (!tidy_rot.dir) left = MAX(left, slot->min_x);
                 if (!item->hidden) width = MAX(width, slot->reserve);
             }
             if (!width) continue;
@@ -918,6 +956,12 @@ void tidy_update_items(int first, int last, int bg, int font)
         int fnt = FONT(is_main ? font : (int)FONT_MED, is_white ? COLOR_WHITE : TIDY_GRAY, bg) | FONT_ALIGN_CENTER;
         
         lvinfo_update_items(&item, 1, fnt);
+
+        if (tidy_rot.dir && item->custom_drawing && !tidy_item_slots[i]->upright)
+        {
+            /* it can only draw itself for a normally held camera */
+            item->width = 0;
+        }
         
         if (item->color_bg != bg)
         {
@@ -1001,8 +1045,8 @@ int tidy_draw_item(struct lvinfo_item * item, int prev_right, int bar_y, int bar
     item->y = bar_y + (bar_height - item->height + 1) / 2 + 1;
     
     int start = (item->color_bg == bg) ? prev_right : left;
-    if (start > prev_right) bmp_fill(bg, prev_right, bar_y, start - prev_right, bar_height);
-    bmp_fill(item->color_bg, start, bar_y, left + item->width - start, bar_height);
+    if (start > prev_right) lvinfo_fill(bg, prev_right, bar_y, start - prev_right, bar_height);
+    lvinfo_fill(item->color_bg, start, bar_y, left + item->width - start, bar_height);
     
     if (item->custom_drawing)
     {
@@ -1010,7 +1054,7 @@ int tidy_draw_item(struct lvinfo_item * item, int prev_right, int bar_y, int bar
     }
     else
     {
-        bmp_printf(FONT(item->fontspec, item->color_fg, item->color_bg), item->x, item->y, "%s", item->value);
+        lvinfo_printf(FONT(item->fontspec, item->color_fg, item->color_bg), item->x, item->y, "%s", item->value);
     }
     return left + item->width;
 }
@@ -1021,8 +1065,8 @@ int tidy_draw_item(struct lvinfo_item * item, int prev_right, int bar_y, int bar
 #define TIDY_CANON_DOT_WIDTH 88         /* search area, from the right edge */
 #define TIDY_CANON_DOT_HEIGHT 48
 
-/* returns 1 if there was something to erase */
-static int tidy_erase_canon_dot(int y, int dir, int max_distance)
+/* width: starting from the left side of the search area; returns 1 if there was something to erase */
+static int tidy_erase_canon_dot(int width, int y, int dir, int max_distance, int y_max)
 {
     uint8_t * bvram = bmp_vram();
     uint8_t * mirror = get_bvram_mirror();
@@ -1032,7 +1076,7 @@ static int tidy_erase_canon_dot(int y, int dir, int max_distance)
     int found = 0;
     int empty = 0;
 
-    for (int i = 0; i < max_distance + TIDY_CANON_DOT_HEIGHT && y >= os.y0; i++, y += dir)
+    for (int i = 0; i < max_distance + TIDY_CANON_DOT_HEIGHT && y >= os.y0 && y < y_max; i++, y += dir)
     {
         if (!found && i >= max_distance) break;
 
@@ -1044,12 +1088,12 @@ static int tidy_erase_canon_dot(int y, int dir, int max_distance)
         uint32_t bg4 = bg * 0x01010101;
         int found_here = 0;
 
-        for (int x = 0; x < TIDY_CANON_DOT_WIDTH; x += 4)
+        for (int x = 0; x < width; x += 4)
         {
             /* usually there's nothing to do */
             if (*(uint32_t *)(b + x) == bg4) continue;
 
-            for (int k = x; k < x + 4; k++)
+            for (int k = x; k < MIN(x + 4, width); k++)
             {
                 if (b[k] && b[k] != bg && b[k] != (m[k] & 0x7F))
                 {
@@ -1068,7 +1112,8 @@ static int tidy_erase_canon_dot(int y, int dir, int max_distance)
 }
 
 /* only outside our bar; returns 1 if Canon's dot was there */
-static int tidy_hide_canon_dot(int bar_y, int bar_height)
+static REQUIRES(lvinfo_sem)
+int tidy_hide_canon_dot(int bar_y, int bar_height)
 {
     if (!RECORDING_H264 || !is_movie_mode() || gui_menu_shown()) return 0;
 
@@ -1077,15 +1122,26 @@ static int tidy_hide_canon_dot(int bar_y, int bar_height)
     if (rec_notify == 2) return 0;          /* "REC" is displayed over Canon's dot */
     #endif
 
-    if (bar_y < os.y0 + os.y_ex / 2)
+    int width = TIDY_CANON_DOT_WIDTH;
+    int y_max = os.y_max;
+
+    if (tidy_rot.dir)
     {
-        int below = tidy_erase_canon_dot(bar_y + bar_height, 1, 8);
-        int above = tidy_erase_canon_dot(bar_y - 1, -1, TIDY_CANON_DOT_HEIGHT);
+        /* one of our bars is on the right side of the screen */
+        width -= TIDY_BAR_HEIGHT + 2;
+
+        /* grip down: the histogram is also there, see hist_draw_vertical */
+        if (tidy_rot.dir == 1 && hist_draw) y_max = tidy_rot.black_top + HIST_VERTICAL_MARGIN;
+    }
+    else if (bar_y < os.y0 + os.y_ex / 2)
+    {
+        int below = tidy_erase_canon_dot(width, bar_y + bar_height, 1, 8, y_max);
+        int above = tidy_erase_canon_dot(width, bar_y - 1, -1, TIDY_CANON_DOT_HEIGHT, y_max);
         return below || above;
     }
 
-    /* our top bar is at the bottom of the screen */
-    return tidy_erase_canon_dot(os.y0, 1, TIDY_CANON_DOT_HEIGHT);
+    /* our top bar is at the bottom of the screen, or the camera is held vertically */
+    return tidy_erase_canon_dot(width, os.y0, 1, TIDY_CANON_DOT_HEIGHT, y_max);
 }
 
 static REQUIRES(lvinfo_sem)
@@ -1099,7 +1155,7 @@ void tidy_display_bar(int bottom, int bar_y, int bar_height)
     int first = bottom ? tidy_top_count : 0;
     int last = bottom ? tidy_count : tidy_top_count;
     
-    int bg = tidy_choose_background(bottom ? BOTTOMBAR_BGCOLOR : TOPBAR_BGCOLOR);
+    int bg = tidy_choose_background(bottom);
 
     tidy_find_layout(first, last, bg);
 
@@ -1119,15 +1175,17 @@ void tidy_display_bar(int bottom, int bar_y, int bar_height)
             x = tidy_draw_item(tidy_items[i], x, bar_y, bar_height, bg);
         }
     }
-    bmp_fill(bg, x, bar_y, TOTAL_WIDTH - x, bar_height);
+    lvinfo_fill(bg, x, bar_y, TIDY_WIDTH - x, bar_height);
 
     if (bg == COLOR_BG_DARK)
     {
         /* no thin line of bright image between our bar and the screen edge */
-        int above = bar_y - os.y0;
-        int below = os.y_max - (bar_y + bar_height);
-        if (above > 0 && above <= LVINFO_MAX_EDGE_GAP) bmp_fill(bg, 0, os.y0, TOTAL_WIDTH, above);
-        if (below > 0 && below <= LVINFO_MAX_EDGE_GAP) bmp_fill(bg, 0, bar_y + bar_height, TOTAL_WIDTH, below);
+        int y0 = tidy_rot.dir ? 0 : os.y0;
+        int y_max = tidy_rot.dir ? VERTICAL_HEIGHT : os.y_max;
+        int above = bar_y - y0;
+        int below = y_max - (bar_y + bar_height);
+        if (above > 0 && above <= LVINFO_MAX_EDGE_GAP) lvinfo_fill(bg, 0, y0, TIDY_WIDTH, above);
+        if (below > 0 && below <= LVINFO_MAX_EDGE_GAP) lvinfo_fill(bg, 0, bar_y + bar_height, TIDY_WIDTH, below);
     }
 
     if (!bottom)
@@ -1140,7 +1198,7 @@ void tidy_display_bar(int bottom, int bar_y, int bar_height)
 static REQUIRES(lvinfo_sem)
 void tidy_repair_right_side(int bar_y, int bar_height)
 {
-    int bg = tidy_choose_background(TOPBAR_BGCOLOR);
+    int bg = tidy_choose_background(0);
 
     int x0 = os.x_max - TIDY_CANON_DOT_WIDTH;
     int x = x0;
@@ -1156,7 +1214,7 @@ void tidy_repair_right_side(int bar_y, int bar_height)
             else           x = tidy_draw_item(item, x, bar_y, bar_height, bg);
         }
     }
-    bmp_fill(bg, x, bar_y, TOTAL_WIDTH - x, bar_height);
+    lvinfo_fill(bg, x, bar_y, TIDY_WIDTH - x, bar_height);
 }
 
 /* H.264: show our red dot instead of Canon's, as soon as possible.
@@ -1167,16 +1225,19 @@ void lvinfo_replace_canon_dot(int starting)
 {
     take_semaphore(lvinfo_sem, 0);
 
-    int bar_y = get_ml_topbar_pos();
-    int bar_height = 32;
+    tidy_rot = vertical_rotation();
+    if (tidy_rot.dir) tidy_choose_background(0);
+    int bar_y = tidy_bar_pos(0);
+    int bar_height = TIDY_BAR_HEIGHT;
     int ok = lvinfo_tidy_style() && is_movie_mode() && tidy_count == _info_items_count + 2;
     int found = ok && tidy_hide_canon_dot(bar_y, bar_height);
 
     if (ok && starting)
     {
-        if (found) tidy_repair_right_side(bar_y, bar_height);
+        if (found && !tidy_rot.dir) tidy_repair_right_side(bar_y, bar_height);
 
-        if (starting == 1 && is_active(&tidy_status) && !gui_menu_shown())
+        /* camera held vertically, grip up: Canon's dot was over this one */
+        if ((starting == 1 || (found && tidy_rot.dir)) && is_active(&tidy_status) && !gui_menu_shown())
         {
             /* red dot + REC */
             struct lvinfo_item * status = &tidy_status;
@@ -1190,7 +1251,7 @@ void lvinfo_replace_canon_dot(int starting)
     if (found && !starting)
     {
         /* Canon's dot was also over our bar */
-        lvinfo_display(1, 0);
+        lvinfo_display(1, vertical_dir() && should_draw_bottom_bar());
     }
 }
 
@@ -1317,8 +1378,9 @@ void lvinfo_display(int top, int bottom)
     int tidy = lvinfo_tidy_style();
     if (tidy)
     {
-        if (top)    tidy_display_bar(0, get_ml_topbar_pos(), 32);
-        if (bottom) tidy_display_bar(1, get_ml_bottombar_pos(), 32);
+        tidy_rot = vertical_rotation();
+        if (top)    tidy_display_bar(0, tidy_bar_pos(0), TIDY_BAR_HEIGHT);
+        if (bottom) tidy_display_bar(1, tidy_bar_pos(1), TIDY_BAR_HEIGHT);
         prev_tidy = 1;
         give_semaphore(lvinfo_sem);
         return;

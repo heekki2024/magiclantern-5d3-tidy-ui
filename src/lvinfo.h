@@ -120,6 +120,20 @@ extern void lvinfo_replace_canon_dot(int starting);
 extern void lvinfo_canon_dot_key(int key);
 extern int lvinfo_canon_dot_on_hold();
 extern int lvinfo_canon_dot_skip_redraw();
+
+/* For items with custom drawing that can also be displayed on a vertically held camera (see vertical.h):
+ * same as bmp_fill, bmp_draw_rect and bmp_printf, but only valid in their update function (can_draw = 1) */
+#ifdef FEATURE_TIDY_VERTICAL
+extern const struct rotation * lvinfo_rotation();
+#define lvinfo_fill(...)        rot_fill(lvinfo_rotation(), __VA_ARGS__)
+#define lvinfo_draw_rect(...)   rot_draw_rect(lvinfo_rotation(), __VA_ARGS__)
+#define lvinfo_printf(...)      rot_printf(lvinfo_rotation(), __VA_ARGS__)
+#else
+#define lvinfo_fill(...)        bmp_fill(__VA_ARGS__)
+#define lvinfo_draw_rect(...)   bmp_draw_rect(__VA_ARGS__)
+#define lvinfo_printf(...)      bmp_printf(__VA_ARGS__)
+#endif
+
 #else
 #define lvinfo_tidy_style() 0
 #endif
@@ -130,6 +144,7 @@ extern int lvinfo_canon_dot_skip_redraw();
 #define LVINFO_MAX_EDGE_GAP 4
 extern int get_ml_topbar_pos();
 extern int get_ml_bottombar_pos();
+extern int should_draw_bottom_bar();
 extern void update_lens_display(int top, int bottom);   /* refactor with CBR */
 
 /* force a faster redraw of LiveView info bars */

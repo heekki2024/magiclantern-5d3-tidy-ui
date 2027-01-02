@@ -18,6 +18,7 @@
 #include "shoot.h"
 #include "math.h"
 #include "lvinfo.h"
+#include "vertical.h"
 
 #ifdef FEATURE_LCD_SENSOR_SHORTCUTS
 #include "lcdsensor.h"
@@ -219,7 +220,7 @@ LVINFO_UPDATE_FUNC(focus_dist_update)
     {
         snprintf(buffer, sizeof(buffer), "%s", lens_format_dist( lens_info.focus_dist * 10 ));
         
-        if (dof_info_display_lv && lens_info.dof_far && lens_info.dof_near)
+        if (dof_info_display_lv && lens_info.dof_far && lens_info.dof_near && !vertical_dir())
         {
             /* do not center it, because it may overlap with the histogram */
             int x = item->x + item->width/2 - 25;

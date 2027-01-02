@@ -12,6 +12,7 @@
 #include "imgconv.h"
 
 #include "histogram.h"
+#include "vertical.h"
 #include "module.h"
 
 #include "zebra.h"
@@ -162,28 +163,39 @@ static int hist_rgb_color(int y, int sizeR, int sizeG, int sizeB)
     return 0;
 }
 
-static void hist_dot(int x, int y, int fg_color, int bg_color, int radius, int label)
+static void hist_dot(const struct rotation * rot, int x, int y, int fg_color, int bg_color, int radius, int label)
 {
     x &= ~3;
     y &= ~3;
+
+    /* the circles are the same in any direction */
+    int x0 = x, y0 = y, w = 1, h = 1;
+    rot_rect(rot, &x0, &y0, &w, &h);
+    int dx = 1, dy = 0;
+    if (rot->dir)
+    {
+        dx = 0;
+        dy = (rot->dir == 1) ? -1 : 1;
+    }
+
     for (int r = 0; r < radius; r++)
     {
-        draw_circle(x, y, r, fg_color);
-        draw_circle(x + 1, y, r, fg_color);
+        draw_circle(x0, y0, r, fg_color);
+        draw_circle(x0 + dx, y0 + dy, r, fg_color);
     }
-    draw_circle(x, y, radius, bg_color);
+    draw_circle(x0, y0, radius, bg_color);
 
     if (label)
     {
         if (label < 10)
-            bmp_printf(
+            rot_printf(rot,
                 SHADOW_FONT(FONT(FONT_MED, COLOR_WHITE, fg_color)),
                 x - 4,
                 y - font_med.height/2,
                 "%d", label
             );
         else
-            bmp_printf(
+            rot_printf(rot,
                 SHADOW_FONT(FONT(FONT_SMALL, COLOR_WHITE, fg_color)),
                 x - 8,
                 y - font_small.height/2,
@@ -218,13 +230,16 @@ static int (*auto_ettr_export_correction)(int* out) = MODULE_FUNCTION(auto_ettr_
 #define HIST_LABEL_HEIGHT 24
 
 /* erase the area above the graph; the cropmarks under it (saved in the mirror) have to be restored */
-static void hist_erase_label(int x0, int y0, int w)
+static void hist_erase_label(const struct rotation * rot, int x0, int y0, int w)
 {
+    int h = HIST_LABEL_HEIGHT;
+    rot_rect(rot, &x0, &y0, &w, &h);
+
     uint8_t * B = bmp_vram();
     uint8_t * M = get_bvram_mirror();
     int keep_cropmarks = M && !gui_menu_shown();
 
-    for (int y = y0; y < y0 + HIST_LABEL_HEIGHT; y++)
+    for (int y = y0; y < y0 + h; y++)
     {
         for (int x = x0; x < x0 + w; x++)
         {
@@ -234,7 +249,7 @@ static void hist_erase_label(int x0, int y0, int w)
     }
 }
 
-static void hist_draw_label_tidy(int x_origin, int y_origin, int stops_until_overexposure)
+static void hist_draw_label_tidy(const struct rotation * rot, int x_origin, int y_origin, int stops_until_overexposure)
 {
     static int label_shown = 0;
 
@@ -245,7 +260,7 @@ static void hist_draw_label_tidy(int x_origin, int y_origin, int stops_until_ove
 
     if (!histogram.is_raw)
     {
-        if (label_shown) hist_erase_label(x, y, w);
+        if (label_shown) hist_erase_label(rot, x, y, w);
         label_shown = 0;
         return;
     }
@@ -290,10 +305,10 @@ static void hist_draw_label_tidy(int x_origin, int y_origin, int stops_until_ove
         snprintf(msg, sizeof(msg), "RAW");
     }
 
-    bmp_fill(COLOR_BLACK, x, y, w, HIST_LABEL_HEIGHT);
+    rot_fill(rot, COLOR_BLACK, x, y, w, HIST_LABEL_HEIGHT);
     x += 7;
-    x += bmp_printf(FONT(FONT_MED, color, COLOR_BLACK), x, y + 1, "%s", msg);
-    if (is_ev) bmp_printf(FONT(FONT_MED, COLOR_GRAY(55), COLOR_BLACK), x + 6, y + 1, "EV");
+    x += rot_printf(rot, FONT(FONT_MED, color, COLOR_BLACK), x, y + 1, "%s", msg);
+    if (is_ev) rot_printf(rot, FONT(FONT_MED, COLOR_GRAY(55), COLOR_BLACK), x + 6, y + 1, "EV");
 }
 
 #endif /* FEATURE_TIDY_GRAPHS && FEATURE_RAW_HISTOGRAM */
@@ -304,7 +319,8 @@ static void hist_draw_label_tidy(int x_origin, int y_origin, int stops_until_ove
  * Since there is plenty of math per pixel this doesn't
  * swamp the bitmap framebuffer hardware.
  */
-void hist_draw_image(
+static void hist_draw_image_rot(
+    const struct rotation * rot,
     unsigned        x_origin,
     unsigned        y_origin
 )
@@ -324,7 +340,9 @@ void hist_draw_image(
     // Align the x origin, just in case
     x_origin &= ~3;
 
-    uint8_t * row = bvram + x_origin + y_origin * BMPPITCH;
+    /* next pixel to the right and below */
+    int step_x, step_y;
+    uint8_t * row = rot_pixel(rot, bvram, x_origin, y_origin, &step_x, &step_y);
     if( histogram.max == 0 )
         histogram.max = 1;
 
@@ -346,9 +364,9 @@ void hist_draw_image(
         const uint32_t sizeG = hist_log ? log_length(histogram.hist_g[i]) * hist_height / log_max : (histogram.hist_g[i] * hist_height) / histogram.max;
         const uint32_t sizeB = hist_log ? log_length(histogram.hist_b[i]) * hist_height / log_max : (histogram.hist_b[i] * hist_height) / histogram.max;
 
-        uint8_t * col = row + i;
+        uint8_t * col = row + (int)i * step_x;
         // vertical line up to the hist size
-        for( y=hist_height ; y>0 ; y-- , col += BMPPITCH )
+        for( y=hist_height ; y>0 ; y-- , col += step_y )
         {
             if (histogram.is_rgb)
                 *col = hist_rgb_color(y, sizeR, sizeG, sizeB);
@@ -375,14 +393,14 @@ void hist_draw_image(
                 unsigned int over_g = histogram.hist_g[i];
                 unsigned int over_b = histogram.hist_b[i];
 
-                if (over_r > thr) hist_dot(x_origin + HIST_WIDTH/2 - 25, yw, COLOR_RED,        bg, hist_dot_radius(over_r, histogram.total_px), hist_dot_label(over_r, histogram.total_px));
-                if (over_g > thr) hist_dot(x_origin + HIST_WIDTH/2     , yw, COLOR_GREEN1,     bg, hist_dot_radius(over_g, histogram.total_px), hist_dot_label(over_g, histogram.total_px));
-                if (over_b > thr) hist_dot(x_origin + HIST_WIDTH/2 + 25, yw, COLOR_LIGHT_BLUE, bg, hist_dot_radius(over_b, histogram.total_px), hist_dot_label(over_b, histogram.total_px));
+                if (over_r > thr) hist_dot(rot, x_origin + HIST_WIDTH/2 - 25, yw, COLOR_RED,        bg, hist_dot_radius(over_r, histogram.total_px), hist_dot_label(over_r, histogram.total_px));
+                if (over_g > thr) hist_dot(rot, x_origin + HIST_WIDTH/2     , yw, COLOR_GREEN1,     bg, hist_dot_radius(over_g, histogram.total_px), hist_dot_label(over_g, histogram.total_px));
+                if (over_b > thr) hist_dot(rot, x_origin + HIST_WIDTH/2 + 25, yw, COLOR_LIGHT_BLUE, bg, hist_dot_radius(over_b, histogram.total_px), hist_dot_label(over_b, histogram.total_px));
             }
             else
             {
                 unsigned int over = histogram.hist[i] + histogram.hist[i-1];
-                if (over > thr) hist_dot(x_origin + HIST_WIDTH/2, yw, COLOR_RED, bg, hist_dot_radius(over, histogram.total_px), hist_dot_label(over, histogram.total_px));
+                if (over > thr) hist_dot(rot, x_origin + HIST_WIDTH/2, yw, COLOR_RED, bg, hist_dot_radius(over, histogram.total_px), hist_dot_label(over, histogram.total_px));
             }
         }
 #endif
@@ -404,7 +422,8 @@ void hist_draw_image(
                         (y < (int)y_origin + H) ? COLOR_GRAY(60) :      /* noise color on top of histogram */
                         (y < (int)y_origin + h) ? COLOR_WHITE    :      /* noise color where histogram has a solid color, but not white */
                                                   COLOR_BLACK    ;      /* noise color where histogram is white */
-                    bmp_putpixel(x_origin + i, y, noise_color);
+                    col = row + (int)i * step_x + (y - (int)y_origin) * step_y;
+                    *col = noise_color;
                 }
             }
 
@@ -412,7 +431,7 @@ void hist_draw_image(
             if (i == bar_pos)
             {
                 int dy = (i < font_med.width * 4) ? font_med.height : 0;
-                draw_line(x_origin + i, y_origin + dy, x_origin + i, y_origin + h, COLOR_GRAY(50));
+                rot_draw_line(rot, x_origin + i, y_origin + dy, x_origin + i, y_origin + h, COLOR_GRAY(50));
                 bar_pos = (((bar_pos+1)*12/HIST_WIDTH) + 1) * HIST_WIDTH/12;
             }
 
@@ -426,10 +445,10 @@ void hist_draw_image(
     }
 
     /* draw histogram border */
-    bmp_draw_rect(60, x_origin-1, y_origin-1, HIST_WIDTH+2, hist_height+2);
+    rot_draw_rect(rot, 60, x_origin-1, y_origin-1, HIST_WIDTH+2, hist_height+2);
 
     #if defined(FEATURE_TIDY_GRAPHS) && defined(FEATURE_RAW_HISTOGRAM)
-    hist_draw_label_tidy(x_origin, y_origin, stops_until_overexposure);
+    hist_draw_label_tidy(rot, x_origin, y_origin, stops_until_overexposure);
     #elif defined(FEATURE_RAW_HISTOGRAM)
     if (histogram.is_raw)
     {
@@ -471,6 +490,33 @@ void hist_draw_image(
     }
     #endif
 }
+
+void hist_draw_image(
+    unsigned        x_origin,
+    unsigned        y_origin
+)
+{
+    struct rotation normal = { 0 };
+    hist_draw_image_rot(&normal, x_origin, y_origin);
+}
+
+#ifdef FEATURE_TIDY_VERTICAL
+int hist_draw_vertical()
+{
+    struct rotation rot = vertical_rotation();
+    if (!rot.dir) return 0;
+
+    /* 16:9 video: not over the black border */
+    vertical_find_borders(&rot, os.x0 + os.x_ex / 2);
+    int right = VERTICAL_WIDTH - (rot.dir == 1 ? rot.black_top : rot.black_bottom) - HIST_VERTICAL_MARGIN;
+
+    /* our bottom bar: 32 pixels, 2 pixels away from the edge; the frame (1 pixel) is outside the graph */
+    int bottom = VERTICAL_HEIGHT - 2 - 32 - 5;
+
+    hist_draw_image_rot(&rot, right - 1 - HIST_WIDTH, bottom - 1 - hist_height);
+    return 1;
+}
+#endif
 
 MENU_UPDATE_FUNC(hist_print)
 {

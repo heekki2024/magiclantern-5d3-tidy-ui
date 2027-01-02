@@ -44,6 +44,11 @@ hist_draw_image(
     unsigned        y_origin
 );
 
+/* camera held vertically: in the bottom right corner (as seen by the user), above our info bar
+ * returns 0 if the camera is not held like that */
+#define HIST_VERTICAL_MARGIN 3
+int hist_draw_vertical();
+
 int raw_hist_get_percentile_level(int percentile, int gray_projection, int speed);
 int raw_hist_get_percentile_levels(int* percentiles_x10, int* output_raw_values, int n, int gray_projection, int speed);
 int raw_hist_get_overexposure_percentage(int gray_projection);

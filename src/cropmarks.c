@@ -643,16 +643,53 @@ static int cropmarks_erase_canon_line_piece(uint8_t * bvram, uint8_t * mirror, i
     uint8_t * b = bvram + BM(os.x0, line);
     uint8_t * m = mirror + BM(os.x0, line);
     int erased = 0;
+    int x_min = 0;
+    int x_max = os.x_ex;
+    int min_width = 16;
 
-    for (int x = 8; x < os.x_ex; x += 16)
+    #ifdef FEATURE_TIDY_VERTICAL
+    /* camera held vertically: our info bars are crossing both lines, the histogram and the waveform only one of them */
+    int dir = vertical_dir();
+    if (dir)
+    {
+        int right_side = (side == (dir == 2));      /* as seen by the user */
+        int height = 34;
+        if (hist_draw && right_side) height = VERTICAL_GRAPHS_HEIGHT;
+        #ifdef FEATURE_WAVEFORM
+        if (waveform_draw && !waveform_size && !right_side) height = VERTICAL_GRAPHS_HEIGHT;
+        if (waveform_draw &&  waveform_size &&  right_side) height = VERTICAL_LARGE_GRAPHS_HEIGHT;
+        #endif
+        x_min = (dir == 2) ? height : 34;
+        x_max = os.x_ex - ((dir == 1) ? height : 34);
+
+        /* narrow gaps between the info bar and the graphs: Canon may repaint only a small piece there */
+        for (int gap = 36; gap < height; gap += 87)
+        {
+            int x = (dir == 2) ? gap : os.x_ex - 1 - gap;
+            if (b[x] == color && (m[x] & 0x7F) != color)
+            {
+                /* look at the entire line */
+                x_min = 34;
+                x_max = os.x_ex - 34;
+                min_width = 4;
+            }
+        }
+    }
+    #endif
+
+    for (int x = x_min + 8; x < x_max; x += 16)
     {
         if (b[x] != color || (m[x] & 0x7F) == color) continue;
 
         int x1 = x, x2 = x;
-        while (x1 > 0 && b[x1-1] == color) x1--;
-        while (x2 < os.x_ex - 1 && b[x2+1] == color) x2++;
+        while (x1 > x_min && b[x1-1] == color) x1--;
+        while (x2 < x_max - 1 && b[x2+1] == color) x2++;
         x = x2;
-        if (x2 - x1 + 1 < 16) continue;
+
+        /* does it continue under our graphs? erase everything there; they will be displayed again very soon */
+        int e1 = (x1 == x_min && x_min) ? MIN(x_min, 34) : x1;
+        int e2 = (x2 == x_max - 1 && x_max < os.x_ex) ? MAX(x2, os.x_ex - 35) : x2;
+        if (e2 - e1 + 1 < min_width) continue;
 
         /* from the screen edge to the image; the first row without this line is the image */
         int reached = 0;
@@ -664,7 +701,7 @@ static int cropmarks_erase_canon_line_piece(uint8_t * bvram, uint8_t * mirror, i
             if (reached && (br[x1] != color || br[x2] != color)) break;
             if (y == line) reached = 1;
 
-            for (int j = x1; j <= x2; j++)
+            for (int j = e1; j <= e2; j++)
             {
                 if ((br[j] == color || br[j] == COLOR_BLACK) && (mr[j] & 0x7F) != br[j]) br[j] = 0;
             }
@@ -684,12 +721,23 @@ static int cropmarks_erase_canon_borders()
     int bottombar = get_ml_bottombar_pos();
     int num_rows = os.off_169 + 8;      /* including the thin line */
     int erased = 0;
+    int vertical = vertical_dir();      /* camera held vertically: our info bars are on the left and right side */
 
     /* Canon's rows have the same color on the entire width; check a few pixels from each row:
      * - our info bars: at both ends, where they are always see-through (no text)
      * - other rows: near the center, as the sides may have been already erased (old cropmarks) */
     const int in_bar[] = { 0, os.x_ex - 1 };
-    const int in_other[] = { os.x_ex * 8/16, os.x_ex * 6/16, os.x_ex * 7/16, os.x_ex * 9/16, os.x_ex * 10/16 };
+    int in_other[] = { os.x_ex * 8/16, os.x_ex * 6/16, os.x_ex * 7/16, os.x_ex * 9/16, os.x_ex * 10/16 };
+
+    if (vertical)
+    {
+        /* camera held vertically: a large waveform may cover half of the screen, on the same side as our bottom bar */
+        for (int i = 0; i < COUNT(in_other); i++)
+        {
+            int x = os.x_ex * (10 + i) / 32;
+            in_other[i] = (vertical == 1) ? x : os.x_ex - 1 - x;
+        }
+    }
 
     for (int i = 0; i < num_rows * 2; i++)
     {
@@ -697,6 +745,7 @@ static int cropmarks_erase_canon_borders()
         int bar = (y >= topbar && y < topbar + 32) || (y >= bottombar && y < bottombar + 32) ||
             (y < topbar && topbar - os.y0 <= LVINFO_MAX_EDGE_GAP) ||
             (y >= bottombar + 32 && os.y_max - (bottombar + 32) <= LVINFO_MAX_EDGE_GAP);
+        if (vertical) bar = 0;
         const int * check = bar ? in_bar : in_other;
         int count = bar ? COUNT(in_bar) : COUNT(in_other);
 

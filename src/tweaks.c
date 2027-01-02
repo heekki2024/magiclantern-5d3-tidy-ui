@@ -21,6 +21,7 @@
 #include "cropmarks.h"
 #include "hdr.h"
 #include "lvinfo.h"
+#include "vertical.h"
 
 #ifdef FEATURE_LCD_SENSOR_SHORTCUTS
 #include "lcdsensor.h"
@@ -370,6 +371,11 @@ void clear_lv_afframe()
     #undef Pw
     #undef Pr
     afframe_countdown = 0;
+
+    #ifdef FEATURE_TIDY_VERTICAL
+    /* camera held vertically: our info bars are on the left and right side, so this may have erased some of their white text */
+    if (vertical_dir() && (x0 < 34 || x0 + w > os.x_max - 34)) lens_display_set_dirty();
+    #endif
 }
 
 #if defined(CONFIG_5D3) || defined(CONFIG_6D)

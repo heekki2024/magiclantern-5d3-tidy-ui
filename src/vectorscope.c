@@ -9,6 +9,8 @@
 #include "vram.h"
 #include "menu.h"
 #include "propvalues.h"
+#include "lvinfo.h"
+#include "vertical.h"
 
 #ifdef FEATURE_VECTORSCOPE
 
@@ -278,7 +280,8 @@ void vectorscope_redraw()
     if(vectorscope_draw)
     {
         /* make sure memory address of bvram will be 4 byte aligned */
-        BMP_LOCK( vectorscope_draw_image(os.x0 + 32, 64); )
+        /* (if the camera is held vertically, one of our info bars is on the left side of the screen) */
+        BMP_LOCK( vectorscope_draw_image(os.x0 + (vertical_dir() ? 40 : 32), 64); )
     }
 
 }

@@ -34,5 +34,6 @@
 #define FEATURE_TIDY_FILE_MAN // restyled file list in the File Manager (requires FEATURE_TIDY_MENU)
 #define FEATURE_TIDY_NOTIFY // restyled notifications
 #define FEATURE_TIDY_GRAPHS // restyled spotmeter and audio meters; histogram text above the graph
+#define FEATURE_TIDY_VERTICAL // camera held vertically: info bars and graphs are drawn upright in LiveView (requires FEATURE_TIDY_LVINFO and FEATURE_TIDY_GRAPHS)
 
 //~ #define FEATURE_JUNKIE_MENU

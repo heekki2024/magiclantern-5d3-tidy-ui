@@ -41,6 +41,7 @@
 #include "picstyle.h"
 #include "focus.h"
 #include "lvinfo.h"
+#include "vertical.h"
 #include "string.h"
 #include "powersave.h"
 
@@ -3350,10 +3351,10 @@ static LVINFO_UPDATE_FUNC(batt_update)
         {
             int right = item->x - item->width/2 + item->width;
             int y = item->y + 5;
-            bmp_printf(FONT(FONT_MED, color, item->color_bg) | FONT_ALIGN_RIGHT, right - 42, item->y, "%s", msg);
-            bmp_draw_rect(color, right - 34, y, 30, 15);
-            bmp_fill(color, right - 3, y + 4, 3, 7);
-            bmp_fill(color, right - 32, y + 2, 27 * level / 100, 12);
+            lvinfo_printf(FONT(FONT_MED, color, item->color_bg) | FONT_ALIGN_RIGHT, right - 42, item->y, "%s", msg);
+            lvinfo_draw_rect(color, right - 34, y, 30, 15);
+            lvinfo_fill(color, right - 3, y + 4, 3, 7);
+            lvinfo_fill(color, right - 32, y + 2, 27 * level / 100, 12);
         }
         return;
     }

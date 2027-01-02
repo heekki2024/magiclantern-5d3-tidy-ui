@@ -44,6 +44,7 @@
 #include "imgconv.h"
 #include "falsecolor.h"
 #include "histogram.h"
+#include "vertical.h"
 
 /* todo: move battery stuff in battery.c */
 #include "battery.h"
@@ -949,7 +950,8 @@ static int zebra_rgb_solid_color(int underexposed, int clipR, int clipG, int cli
  */
 
 static void
-waveform_draw_image(
+waveform_draw_image_rot(
+    const struct rotation * rot,
     unsigned        x_origin,
     unsigned        y_origin,
     unsigned        height
@@ -967,11 +969,11 @@ waveform_draw_image(
     
     uint8_t * const bvram = bmp_vram();
     if (!bvram) return;
-    unsigned pitch = BMPPITCH;
     if( histogram.max == 0 )
         histogram.max = 1;
 
     int i, y;
+    int step_x, step_y;
 
     // vertical line up to the hist size
     for (int k = 0; k < WAVEFORM_FACTOR; k++)
@@ -980,9 +982,9 @@ waveform_draw_image(
         {
             int y_bmp = y_origin + y * height / WAVEFORM_HEIGHT + k;
             if (y_bmp < 0) continue;
-            if (y_bmp >= BMP_H_PLUS) continue;
+            if (y_bmp >= (rot->dir ? VERTICAL_HEIGHT : BMP_H_PLUS)) continue;
 
-            uint8_t * row = bvram + x_origin + y_bmp * pitch;
+            uint8_t * row = rot_pixel(rot, bvram, x_origin, y_bmp, &step_x, &step_y);
             //int y_next = (y-1) * height / WAVEFORM_HEIGHT;
             uint32_t pixel = 0;
             int w = WAVEFORM_WIDTH*WAVEFORM_FACTOR;
@@ -1014,6 +1016,12 @@ waveform_draw_image(
                 else
                     count = waveform_bg; // transparent
 
+                if (rot->dir)
+                {
+                    row[i * step_x] = count;
+                    continue;
+                }
+
                 pixel |= (count << ((i & 3)<<3));
 
                 if( (i & 3) != 3 )
@@ -1025,9 +1033,40 @@ waveform_draw_image(
                 pixel = 0;
             }
         }
-        bmp_draw_rect(60, x_origin-1, y_origin-1, WAVEFORM_WIDTH*WAVEFORM_FACTOR+1, height+1);
+        rot_draw_rect(rot, 60, x_origin-1, y_origin-1, WAVEFORM_WIDTH*WAVEFORM_FACTOR+1, height+1);
     }
 }
+
+static void
+waveform_draw_image(
+    unsigned        x_origin,
+    unsigned        y_origin,
+    unsigned        height
+)
+{
+    struct rotation normal = { 0 };
+    waveform_draw_image_rot(&normal, x_origin, y_origin, height);
+}
+
+#ifdef FEATURE_TIDY_VERTICAL
+/* camera held vertically (as seen by the user): small = on the left side, same height as the histogram; large = above it */
+static int waveform_draw_vertical()
+{
+    struct rotation rot = vertical_rotation();
+    if (!rot.dir || WAVEFORM_FULLSCREEN) return 0;
+
+    vertical_find_borders(&rot, os.x0 + os.x_ex / 2);
+    int left  = (rot.dir == 1) ? rot.black_bottom : rot.black_top;
+    int right = VERTICAL_WIDTH - ((rot.dir == 1) ? rot.black_top : rot.black_bottom);
+    int bottom = VERTICAL_HEIGHT - 2 - 32 - 6;      /* above our info bar */
+
+    if (WAVEFORM_FACTOR == 1)
+        waveform_draw_image_rot(&rot, left + 4, bottom - 54, 54);
+    else
+        waveform_draw_image_rot(&rot, right - WAVEFORM_WIDTH*WAVEFORM_FACTOR - 4, bottom - 54 - 34 - WAVEFORM_HEIGHT*WAVEFORM_FACTOR, WAVEFORM_HEIGHT*WAVEFORM_FACTOR);
+    return 1;
+}
+#endif
 #endif // FEATURE_WAVEFORM
 
 static int fps_ticks = 0;
@@ -2343,6 +2382,7 @@ static volatile int spotmeter_refresh = 0;  /* draw it again as soon as possible
 #define SPOT_LABEL_GAP 3                    /* from the frame to the label */
 #define SPOT_LABEL_HEIGHT 23                /* same as FONT_MED */
 
+static struct rotation spot_prev_rot = { 0 };
 static int spot_prev_label = 0;             /* half width of the label */
 static int spot_prev_frame = 0;             /* 0 = the frame was not displayed */
 
@@ -2381,24 +2421,46 @@ static void FAST spotmeter_clear_area(int x1, int y1, int x2, int y2, int protec
     }
 }
 
-static void spotmeter_clear(int xcb, int ycb, int frame, int label, int protect)
+/* same, but the area is as seen by the user */
+static void spotmeter_clear_rot(const struct rotation * rot, int x1, int y1, int x2, int y2, int protect)
 {
-    if (frame) spotmeter_clear_area(xcb - frame, ycb - frame, xcb + frame + 2, ycb + frame + 2, protect);
+    int x = x1, y = y1, w = x2 - x1 + 1, h = y2 - y1 + 1;
+    rot_rect(rot, &x, &y, &w, &h);
+    spotmeter_clear_area(x, y, x + w - 1, y + h - 1, protect);
+}
+
+/* center: from screen coordinates to user's view */
+static void spotmeter_center(const struct rotation * rot, int * xc, int * yc)
+{
+    int x = *xc, y = *yc;
+    if (rot->dir == 1) { *xc = VERTICAL_WIDTH - 1 - y; *yc = x; }
+    if (rot->dir == 2) { *xc = y; *yc = VERTICAL_HEIGHT - 1 - x; }
+}
+
+static void spotmeter_clear(const struct rotation * rot, int xcb, int ycb, int frame, int label, int protect)
+{
+    spotmeter_center(rot, &xcb, &ycb);
+    if (frame) spotmeter_clear_rot(rot, xcb - frame, ycb - frame, xcb + frame + 2, ycb + frame + 2, protect);
     int y = ycb + SPOT_FRAME + SPOT_LABEL_GAP;
-    spotmeter_clear_area(xcb - label, y, xcb + label, y + SPOT_LABEL_HEIGHT - 1, protect);
+    spotmeter_clear_rot(rot, xcb - label, y, xcb + label, y + SPOT_LABEL_HEIGHT - 1, protect);
 }
 
 /* corners of a square frame, with shadow; the label is right under it */
 static void spotmeter_draw_tidy(int xcb, int ycb, int show_frame, const char * msg)
 {
+    struct rotation rot = vertical_rotation();
     int r = SPOT_FRAME;
     int width = bmp_string_width(FONT_MED, msg) + 18;
-    int x = xcb - width/2;
-    int y = ycb + r + SPOT_LABEL_GAP;
 
+    spot_prev_rot = rot;
     spot_prev_frame = show_frame ? r : 0;
     spot_prev_label = width/2 + 1;
-    spotmeter_clear(xcb, ycb, spot_prev_frame, spot_prev_label, 1);
+    spotmeter_clear(&rot, xcb, ycb, spot_prev_frame, spot_prev_label, 1);
+
+    /* the label has to be upright */
+    spotmeter_center(&rot, &xcb, &ycb);
+    int x = xcb - width/2;
+    int y = ycb + r + SPOT_LABEL_GAP;
 
     if (show_frame)
     {
@@ -2411,17 +2473,17 @@ static void spotmeter_draw_tidy(int xcb, int ycb, int show_frame, const char * m
             {
                 int yh = i ? y2 : y1;
                 int yv = i ? y2 - 7 : y1;
-                bmp_fill(color, x1, yh, 8, 2);
-                bmp_fill(color, x2 - 7, yh, 8, 2);
-                bmp_fill(color, x1, yv, 2, 9);
-                bmp_fill(color, x2, yv, 2, 9);
+                rot_fill(&rot, color, x1, yh, 8, 2);
+                rot_fill(&rot, color, x2 - 7, yh, 8, 2);
+                rot_fill(&rot, color, x1, yv, 2, 9);
+                rot_fill(&rot, color, x2, yv, 2, 9);
             }
         }
     }
 
-    bmp_fill(COLOR_BLACK, x + 1, y, width - 2, SPOT_LABEL_HEIGHT);
-    bmp_fill(COLOR_BLACK, x, y + 1, width, SPOT_LABEL_HEIGHT - 2);
-    bmp_printf(FONT(FONT_MED, COLOR_WHITE, COLOR_BLACK), x + 9, y, "%s", msg);
+    rot_fill(&rot, COLOR_BLACK, x + 1, y, width - 2, SPOT_LABEL_HEIGHT);
+    rot_fill(&rot, COLOR_BLACK, x, y + 1, width, SPOT_LABEL_HEIGHT - 2);
+    rot_printf(&rot, FONT(FONT_MED, COLOR_WHITE, COLOR_BLACK), x + 9, y, "%s", msg);
 }
 
 #endif /* FEATURE_TIDY_GRAPHS */
@@ -2446,7 +2508,7 @@ spotmeter_erase()
     int ycb = spot_prev_ycb;
 
     #ifdef FEATURE_TIDY_GRAPHS
-    spotmeter_clear(xcb, ycb, spot_prev_frame, spot_prev_label, 0);
+    spotmeter_clear(&spot_prev_rot, xcb, ycb, spot_prev_frame, spot_prev_label, 0);
     return;
     #endif
 
@@ -3899,6 +3961,13 @@ void draw_histogram_and_waveform(int allow_play)
     if( hist_draw && !WAVEFORM_FULLSCREEN)
     {
         extern int console_visible;
+        #ifdef FEATURE_TIDY_VERTICAL
+        int vertical = 0;
+        BMP_LOCK( vertical = hist_draw_vertical(); )
+        if (vertical)
+            { /* done */ }
+        else
+        #endif
         #ifdef CONFIG_4_3_SCREEN
         if (PLAY_OR_QR_MODE)
             BMP_LOCK( hist_draw_image( os.x0 + 500,  1); )
@@ -3923,6 +3992,13 @@ void draw_histogram_and_waveform(int allow_play)
 #ifdef FEATURE_WAVEFORM
     if (waveform_draw)
     {
+        #ifdef FEATURE_TIDY_VERTICAL
+        int vertical = 0;
+        BMP_LOCK( vertical = waveform_draw_vertical(); )
+        if (vertical)
+            { /* done */ }
+        else
+        #endif
         #ifdef CONFIG_4_3_SCREEN
         if (PLAY_OR_QR_MODE && WAVEFORM_FACTOR == 1)
             BMP_LOCK( waveform_draw_image( os.x0 + 100,  1, 54); )
@@ -4197,6 +4273,20 @@ void update_lv_fps() // to be called every 10 seconds
 }
 #endif
 
+#ifdef FEATURE_TIDY_VERTICAL
+/* camera turned: our things are now displayed in the other direction */
+static void redraw_after_turning()
+{
+    BMP_LOCK(
+        /* the first update only tells the audio meters where to draw (or not to draw) */
+        update_lens_display(1, 1);
+        clrscr();
+        update_lens_display(1, 1);
+    )
+    redraw();
+}
+#endif
+
 // Items which need a high FPS
 // Magic Zoom, Focus Peaking, zebra*, spotmeter*, false color*
 // * = not really high FPS, but still fluent
@@ -4268,6 +4358,10 @@ livev_hipriority_task( void* unused )
                     msleep(100);
                     #endif
                 }
+                #ifdef FEATURE_TIDY_VERTICAL
+                /* camera turned in the meantime? */
+                if (lv && vertical_update(0)) redraw_after_turning();
+                #endif
                 vram_params_set_dirty();
                 zoom_overlay_triggered_by_focus_ring_countdown = 0;
                 crop_set_dirty(10);
@@ -4418,6 +4512,10 @@ livev_hipriority_task( void* unused )
         int kmm = k % m;
         if (!gui_menu_shown()) // don't update everything in one step, to reduce magic zoom flicker
         {
+            #ifdef FEATURE_TIDY_VERTICAL
+            if (lv && vertical_update(1)) redraw_after_turning();
+            #endif
+
             #if defined(CONFIG_550D) || defined(CONFIG_5D2) || defined(CONFIG_50D) || defined(CONFIG_7D)
             if (kmm == 0)
                 BMP_LOCK( if (lv) black_bars(); )

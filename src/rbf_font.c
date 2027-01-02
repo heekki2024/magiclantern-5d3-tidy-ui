@@ -223,6 +223,19 @@ static int rbf_font_load(char *file, font* f, int maxchar)
     return 1;
 }
 
+#ifdef FEATURE_TIDY_VERTICAL
+/* for drawing characters in other ways (see vertical.c)
+ * pixel (x,y) is the bit number x%8 from byte y*row_width/8 + x/8 */
+const uint8_t * rbf_get_glyph(font *rbf_font, int ch, int *row_width, int *width, int *height)
+{
+    if (!rbf_font || !rbf_font->cTable) return 0;
+    *row_width = rbf_font->width;
+    *width = rbf_font->wTable[ch];
+    *height = rbf_font->hdr.height;
+    return (const uint8_t *) rbf_font_char(rbf_font, ch);
+}
+#endif
+
 //-------------------------------------------------------------------
 static inline int rbf_font_height(font *rbf_font) {
     return rbf_font->hdr.height;
