@@ -4262,12 +4262,29 @@ livev_hipriority_task( void* unused )
                 #endif
                 while (!zebra_should_run()) 
                 {
+                    #ifdef FEATURE_TIDY_RAW_PREVIEW
+                    msleep(movie_cropmarks_are_fullscreen() && NOT_RECORDING ? 20 : 100);
+                    #else
                     msleep(100);
+                    #endif
                 }
                 vram_params_set_dirty();
                 zoom_overlay_triggered_by_focus_ring_countdown = 0;
                 crop_set_dirty(10);
+                #ifdef FEATURE_TIDY_RAW_PREVIEW
+                /* 3:2 raw video: Canon has just painted its black borders (e.g. when entering movie mode);
+                 * don't leave them over the image during this delay */
+                for (int i = 0; i < 25; i++)
+                {
+                    if (movie_cropmarks_are_fullscreen())
+                    {
+                        BMP_LOCK( if (lv && zebra_should_run()) cropmarks_erase_canon_borders(); )
+                    }
+                    msleep(20);
+                }
+                #else
                 msleep(500);
+                #endif
             }
             if (!zebra_should_run())
             {

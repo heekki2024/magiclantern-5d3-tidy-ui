@@ -617,6 +617,63 @@ int movie_cropmarks_are_fullscreen()
  * Erase these rows if the info bars are supposed to be over the image. Canon may paint them again at any time,
  * so this is called all the time; usually there's nothing to do, and it only reads one pixel from each row.
  * Returns 1 if anything was erased (that includes our info bars). */
+
+/* the thin lines, as seen last time on the entire width, above and below the image */
+static uint8_t canon_line_color[2] = { 0, 0 };
+static int16_t canon_line_y[2] = { 0, 0 };
+
+/* When Canon shows or hides one of its own items (exposure scale, aperture...), it only repaints
+ * the rectangle around that item, including the black border and the thin line behind it.
+ * Such a piece of the thin line remains next to our info bars; find it and erase this rectangle.
+ * Each call checks one of the two lines, in steps of 16 pixels. */
+static int cropmarks_erase_canon_line_piece(uint8_t * bvram, uint8_t * mirror, int num_rows)
+{
+    static int side = 0;
+    side = !side;
+
+    int color = canon_line_color[side];
+    int line = canon_line_y[side];
+    if (!color) return 0;
+
+    #ifdef FEATURE_WAVEFORM
+    /* this one covers these lines */
+    if (WAVEFORM_FULLSCREEN) return 0;
+    #endif
+
+    uint8_t * b = bvram + BM(os.x0, line);
+    uint8_t * m = mirror + BM(os.x0, line);
+    int erased = 0;
+
+    for (int x = 8; x < os.x_ex; x += 16)
+    {
+        if (b[x] != color || (m[x] & 0x7F) == color) continue;
+
+        int x1 = x, x2 = x;
+        while (x1 > 0 && b[x1-1] == color) x1--;
+        while (x2 < os.x_ex - 1 && b[x2+1] == color) x2++;
+        x = x2;
+        if (x2 - x1 + 1 < 16) continue;
+
+        /* from the screen edge to the image; the first row without this line is the image */
+        int reached = 0;
+        for (int i = 0; i < num_rows; i++)
+        {
+            int y = side ? os.y_max - 1 - i : os.y0 + i;
+            uint8_t * br = bvram + BM(os.x0, y);
+            uint8_t * mr = mirror + BM(os.x0, y);
+            if (reached && (br[x1] != color || br[x2] != color)) break;
+            if (y == line) reached = 1;
+
+            for (int j = x1; j <= x2; j++)
+            {
+                if ((br[j] == color || br[j] == COLOR_BLACK) && (mr[j] & 0x7F) != br[j]) br[j] = 0;
+            }
+        }
+        erased = 1;
+    }
+    return erased;
+}
+
 static int cropmarks_erase_canon_borders()
 {
     uint8_t * const bvram = bmp_vram();
@@ -660,7 +717,15 @@ static int cropmarks_erase_canon_borders()
             if (b[x] == color && (m[x] & 0x7F) != color) b[x] = 0;
         }
         erased = 1;
+
+        if (!bar)
+        {
+            canon_line_color[i >= num_rows] = color;
+            canon_line_y[i >= num_rows] = y;
+        }
     }
+
+    if (!erased) erased = cropmarks_erase_canon_line_piece(bvram, mirror, num_rows);
     return erased;
 }
 #endif
