@@ -37,8 +37,10 @@ static int bottom_bar_hack = 0;
 
 /* Canon shows its own bottom bar (shutter, aperture, ISO...) over ours while the shutter
  * button is pressed halfway, no matter what JUDGE_BOTTOM_INFO_DISP_TIMER_STATE says.
- * In movie mode, our bar already shows these values, so we keep Canon's bar hidden:
+ * Our bar already shows these values, so we keep Canon's bar hidden, in movie mode and in photo mode:
  * the code that draws Canon's screen is told that the button is not pressed.
+ * (Canon's exposure scale and the number of remaining shots are on that bar, so they are hidden too;
+ * use the INFO button to see them.)
  *
  * Only the copy used for drawing is changed. Focus, metering and taking pictures
  * use other variables, and the focus box does not depend on this one. */
@@ -49,6 +51,23 @@ static void tidy_hide_halfshutter_bar()
 {
     static uint8_t idle_state = 0;
     uint8_t state = LV_SCREEN_SP_STATE;
+
+    #ifdef LV_SCREEN_EVENT_MAIN_DIAL
+    /* When the main dial is turned, Canon also wants to show its bottom bar.
+     * JUDGE_BOTTOM_INFO_DISP_TIMER_STATE is cleared a bit too late for that (at the next message):
+     * Canon's shutter speed appeared over our bar and was erased at the next refresh (flicker). */
+    if (LV_SCREEN_EVENT_BITS & LV_SCREEN_EVENT_MAIN_DIAL)
+    {
+        LV_SCREEN_EVENT_BITS &= ~LV_SCREEN_EVENT_MAIN_DIAL;
+    }
+    #endif
+
+    #ifdef LV_SCREEN_PREV_EXPOSURE_STATUS
+    /* Same thing when the aperture or the exposure compensation starts being adjusted:
+     * Canon compares with the previous status, so let it forget that one. */
+    LV_SCREEN_PREV_AV_STATUS = 0;
+    LV_SCREEN_PREV_EXPOSURE_STATUS = 0;
+    #endif
 
     if (state == 2 || state == 4 || state == 7 || state == 8)
     {
@@ -153,7 +172,7 @@ int handle_other_events(struct event * event)
 
             #ifdef TIDY_HIDE_HALFSHUTTER_BAR
             /* card full or missing: let Canon show everything, including its warning */
-            halfshutter_bar_hack = is_movie_mode() && avail_shot > 0;
+            halfshutter_bar_hack = lvinfo_tidy_style() && avail_shot > 0;
             if (halfshutter_bar_hack) bottom_bar_dirty = 0; else
             #endif
             if (get_halfshutter_pressed()) bottom_bar_dirty = 10;

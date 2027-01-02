@@ -286,3 +286,14 @@
 // This is a copy used only by the code that draws Canon's LiveView screen;
 // Canon refreshes it at the beginning of every LOCAL_DIALOG_REFRESH_LV event.
 #define LV_SCREEN_SP_STATE (*(volatile uint8_t*)0x2E723)
+
+// next byte in the same copy; bit 0x80: main dial was turned
+// (only used in JudgeHandleAvButtonOrMainDial, "Rotate MainDial", right after the message from above)
+#define LV_SCREEN_EVENT_BITS (*(volatile uint8_t*)0x2E724)
+#define LV_SCREEN_EVENT_MAIN_DIAL 0x80
+
+// aperture and exposure status at the previous refresh of the LiveView screen (1: displayed, 3: being adjusted)
+// (only used in JudgeHandleAvButtonOrMainDial, "Press AV_Exposure Button for AV" / "for Exposure",
+// which looks for a change from 1 to 3; stored again at the end of that function)
+#define LV_SCREEN_PREV_AV_STATUS (*(volatile uint32_t*)0x3334C)
+#define LV_SCREEN_PREV_EXPOSURE_STATUS (*(volatile uint32_t*)0x33354)
