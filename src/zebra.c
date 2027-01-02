@@ -2377,14 +2377,16 @@ static volatile int spotmeter_refresh = 0;  /* draw it again as soon as possible
 
 #ifdef FEATURE_TIDY_GRAPHS
 
-/* keep it compact, to fit inside Canon's focus box (whose lines would cross our label) */
 #define SPOT_FRAME (spotmeter_size + 5)     /* half size of the frame */
-#define SPOT_LABEL_GAP 3                    /* from the frame to the label */
+#define SPOT_LABEL_GAP 10                   /* from the frame to the label */
 #define SPOT_LABEL_HEIGHT 23                /* same as FONT_MED */
+#define SPOT_BOX_GAP 10                     /* from Canon's focus box to the label (the lines are a few pixels thick) */
 
 static struct rotation spot_prev_rot = { 0 };
 static int spot_prev_label = 0;             /* half width of the label */
 static int spot_prev_frame = 0;             /* 0 = the frame was not displayed */
+static int spot_prev_offset = 0;            /* from the center to the top of the label */
+static int spot_prev_shift = 0;             /* from the center to the middle of the label (near the left and right side) */
 
 /* clear an area; protect: do not allow the zebras to draw over it */
 static void FAST spotmeter_clear_area(int x1, int y1, int x2, int y2, int protect)
@@ -2437,30 +2439,95 @@ static void spotmeter_center(const struct rotation * rot, int * xc, int * yc)
     if (rot->dir == 2) { *xc = y; *yc = VERTICAL_HEIGHT - 1 - x; }
 }
 
-static void spotmeter_clear(const struct rotation * rot, int xcb, int ycb, int frame, int label, int protect)
+static void spotmeter_clear(const struct rotation * rot, int xcb, int ycb, int frame, int label, int offset, int protect)
 {
     spotmeter_center(rot, &xcb, &ycb);
     if (frame) spotmeter_clear_rot(rot, xcb - frame, ycb - frame, xcb + frame + 2, ycb + frame + 2, protect);
-    int y = ycb + SPOT_FRAME + SPOT_LABEL_GAP;
+    int y = ycb + offset;
+    xcb += spot_prev_shift;
     spotmeter_clear_rot(rot, xcb - label, y, xcb + label, y + SPOT_LABEL_HEIGHT - 1, protect);
 }
 
-/* corners of a square frame, with shadow; the label is right under it */
+/* where to put the label, relative to the center (as seen by the user):
+ * under the frame; if the lines from Canon's focus box would cross it, under that box;
+ * if there is no more room above the bottom bar, same thing, but above the frame
+ * xcb: middle of the label; max_width: for the longest text */
+static int spotmeter_label_offset(const struct rotation * rot, int xcb, int ycb, int max_width)
+{
+    int offset = SPOT_FRAME + SPOT_LABEL_GAP;
+    int top = 0, bottom = 0;                /* Canon's focus box, relative to our center; 0 = not known */
+    int fits = 0;                           /* is the label narrower than this box? */
+    int limit = rot->dir ? VERTICAL_HEIGHT : os.y_max;
+
+    if (lv)
+    {
+        int bar = get_ml_bottombar_pos();
+        if (rot->dir) limit -= 34;
+        else if (bar > os.y0 + os.y_ex / 2) limit = MIN(limit, bar);
+
+        int w, h;
+        if (spotmeter_position == 1 && lv_dispsize == 1 && get_afframe_size(os.x_ex, os.y_ex, &w, &h))
+        {
+            int x, y;
+            get_afframe_pos(720, 480, &x, &y);
+            x = N2BM_X(x);
+            y = N2BM_Y(y);
+            spotmeter_center(rot, &x, &y);
+            int half_w = (rot->dir ? h : w) / 2;
+            int half_h = (rot->dir ? w : h) / 2;
+            top = y - half_h - ycb;
+            bottom = y + half_h - ycb;
+            fits = half_w - ABS(x - xcb) > max_width / 2 + SPOT_BOX_GAP;
+        }
+    }
+
+    if (bottom > offset - SPOT_BOX_GAP && !(fits && bottom > offset + SPOT_LABEL_HEIGHT + SPOT_BOX_GAP))
+    {
+        offset = bottom + SPOT_BOX_GAP;
+    }
+
+    if (ycb + offset + SPOT_LABEL_HEIGHT > limit)
+    {
+        /* from the center to the bottom of the label */
+        int above = -SPOT_FRAME - SPOT_LABEL_GAP;
+        if (top < above + SPOT_BOX_GAP && !(fits && top < above - SPOT_LABEL_HEIGHT - SPOT_BOX_GAP))
+        {
+            above = top - SPOT_BOX_GAP;
+        }
+        offset = above - SPOT_LABEL_HEIGHT;
+    }
+    return offset;
+}
+
+/* corners of a square frame, with shadow; the label is near it */
 static void spotmeter_draw_tidy(int xcb, int ycb, int show_frame, const char * msg)
 {
     struct rotation rot = vertical_rotation();
     int r = SPOT_FRAME;
     int width = bmp_string_width(FONT_MED, msg) + 18;
 
+    /* the label should not jump when the value changes */
+    static const char * const longest[] = { "100%", "255", "#ffffff", "-15.0 EV", "100% 100% 100%" };
+    int max_width = MAX(width, bmp_string_width(FONT_MED, longest[COERCE(spotmeter_formula, 0, COUNT(longest)-1)]) + 18);
+
     spot_prev_rot = rot;
     spot_prev_frame = show_frame ? r : 0;
     spot_prev_label = width/2 + 1;
-    spotmeter_clear(&rot, xcb, ycb, spot_prev_frame, spot_prev_label, 1);
+
+    int xc = xcb, yc = ycb;
+    spotmeter_center(&rot, &xc, &yc);
+    int x_min = rot.dir ? 0 : os.x0;
+    int x_max = rot.dir ? VERTICAL_WIDTH : os.x_max;
+    int xm = COERCE(xc, x_min + max_width/2 + 4, x_max - max_width/2 - 4);
+    spot_prev_shift = xm - xc;
+    spot_prev_offset = spotmeter_label_offset(&rot, xm, yc, max_width);
+    spotmeter_clear(&rot, xcb, ycb, spot_prev_frame, spot_prev_label, spot_prev_offset, 1);
 
     /* the label has to be upright */
-    spotmeter_center(&rot, &xcb, &ycb);
-    int x = xcb - width/2;
-    int y = ycb + r + SPOT_LABEL_GAP;
+    xcb = xc;
+    ycb = yc;
+    int x = xm - width/2;
+    int y = ycb + spot_prev_offset;
 
     if (show_frame)
     {
@@ -2508,7 +2575,7 @@ spotmeter_erase()
     int ycb = spot_prev_ycb;
 
     #ifdef FEATURE_TIDY_GRAPHS
-    spotmeter_clear(&spot_prev_rot, xcb, ycb, spot_prev_frame, spot_prev_label, 0);
+    spotmeter_clear(&spot_prev_rot, xcb, ycb, spot_prev_frame, spot_prev_label, spot_prev_offset, 0);
     return;
     #endif
 

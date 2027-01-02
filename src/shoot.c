@@ -674,6 +674,15 @@ void get_afframe_pos(int W, int H, int* x, int* y)
     *y = (afframe[3] + afframe[5]/2) * H / afframe[1];
 }
 
+/* size of the focus box, same math as in Canon code (CalcAfFrameVramSize); returns 0 if unknown */
+int get_afframe_size(int W, int H, int* w, int* h)
+{
+    if (!afframe[0] || !afframe[1]) return 0;
+    *w = afframe[4] * W / afframe[0];
+    *h = afframe[5] * H / afframe[1];
+    return *w > 0 && *h > 0;
+}
+
 /* get sensor resolution, as specified by PROP_LV_AFFRAME */
 /* (to get valid values, one has to go to LiveView at least once) */
 void get_afframe_sensor_res(int* W, int* H)
